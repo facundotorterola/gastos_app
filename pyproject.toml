@@ -1,0 +1,42 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "gastos-app"
+version = "0.1.0"
+description = "App para control de gastos personales con importacion de estados de cuenta y analisis web."
+readme = "README.md"
+requires-python = ">=3.9"
+dependencies = [
+  "altair>=5.4.0",
+  "pandas>=2.2.3",
+  "pillow>=10.4.0",
+  "playwright>=1.52.0",
+  "pypdfium2>=4.30.0",
+  "rapidocr-onnxruntime>=1.4.3",
+  "streamlit>=1.44.0",
+  "xlrd>=2.0.1",
+]
+
+[project.optional-dependencies]
+dev = [
+  "pytest>=8.3.5",
+]
+
+[project.scripts]
+gastos-import = "gastos_app.cli:main"
+gastos-notify-preview = "gastos_app.notifier:main"
+gastos-notify-send = "gastos_app.notifier_delivery:main"
+gastos-itau-balance = "gastos_app.itau_api:main"
+gastos-scrape-itau = "gastos_app.scrapper:main"
+gastos-daily-run = "gastos_app.daily_job:main"
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

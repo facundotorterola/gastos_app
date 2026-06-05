@@ -1,0 +1,252 @@
+{
+  "exact": {
+    "traspaso a 1368010ilink otro": "psicologo",
+    "la bohemia": "salidas_a_comer",
+    "casa viera": "salidas_a_comer",
+    "merpago*dore": "suscripciones",
+    "hotel italiano": "viajes",
+    "deb. cambiostold29491753": "servicios_profesionales",
+    "compra las tres nin": "salidas_a_comer",
+    "deb. cambiostold29582431": "salidas_a_comer",
+    "deb. cambiostold29901546": "salidas_a_comer",
+    "deb. cambiostold33073097": "hogar",
+    "compra merpago*bigb": "regalos",
+    "deb. cambiostold28993240": "salidas_a_comer",
+    "traspaso a 1648806ilink otro": "ahorros_inversiones",
+    "traspaso de 2993577ilink": "ingreso",
+    "deb. cambiosst....212980": "ahorros_inversiones",
+    "deb. cambioscomi..341640": "comisiones_bancarias",
+    "compra los molinos": "delivery",
+    "compra ubr* pending": "transporte",
+    "deb. varios ubr*pending": "transporte",
+    "compra stx 1400 mov": "transporte",
+    "compra la chingada": "salidas_a_comer",
+    "compra frog": "supermercado",
+    "compra el palacio d": "salidas_a_comer",
+    "compra 757 movil cp": "transporte",
+    "merpago*walter": "belleza",
+    "sunfer": "ropa",
+    "traspaso de 3083748ilink": "psicologo",
+    "compra 2144 movil (": "transporte",
+    "compra barbot brew": "salidas_a_comer",
+    "compra la choperia": "salidas_a_comer",
+    "compra trineo iii": "supermercado",
+    "compra por amor al": "salidas_a_comer",
+    "compra tienda ingle": "supermercado",
+    "compra organica tie": "supermercado",
+    "compra kiosco don j": "supermercado",
+    "compra super estiva": "supermercado",
+    "compra dansus": "supermercado",
+    "compra by pass pade": "ocio",
+    "compra merpago*bila": "delivery",
+    "compra tickant link": "ocio",
+    "compra ferreteria l": "hogar",
+    "compra mercado del": "salidas_a_comer",
+    "compra farmaglobal": "supermercado",
+    "compra cpatu": "supermercado",
+    "compra 1704 (cpatu)": "supermercado",
+    "rifa de toque y toqu 5/ 6": "ocio",
+    "rifa de toque y toqu 6/ 6": "ocio",
+    "farmacia san roque 3/ 4": "salud",
+    "farmacia san roque 4/ 4": "salud",
+    "compra templo tosta": "salidas_a_comer",
+    "compra intensamente": "supermercado",
+    "compra merpago*inte": "regalos",
+    "compra merpago*qued": "regalos",
+    "compra panaderia la": "supermercado",
+    "compra negro el 8": "supermercado",
+    "compra ancap catali": "supermercado",
+    "compra la chicharra": "salidas_a_comer",
+    "compra radisso link": "viajes",
+    "compra merit san te": "viajes",
+    "compra sunfer": "regalos",
+    "compra puma mvdeo s": "regalos",
+    "merit san telmo 278019,21": "viajes",
+    "peekaboo": "regalos",
+    "merpago*kokkosweet": "supermercado",
+    "saint germain": "salidas_a_comer",
+    "merpago*fundaciontel": "regalos",
+    "compra hdp hurban f": "delivery",
+    "entrenate d.a.": "suscripciones"
+  },
+  "contains": {
+    "supermercado": [
+      "mercadito",
+      "disco",
+      "frog",
+      "kinko",
+      "tata",
+      "tienda inglesa",
+      "la huerta",
+      "mercantino",
+      "el trebol",
+      "verde vida"
+    ],
+    "salidas_a_comer": [
+      "burger king",
+      "mc donald",
+      "mcdonald",
+      "cafe",
+      "heladeria",
+      "308 (cpatu)",
+      "rest ",
+      "restaurant",
+      "feliciano",
+      "masa",
+      "olivo"
+    ],
+    "delivery": [
+      "pedidosya",
+      "pedidosy",
+      "pizza",
+      "lokotas"
+    ],
+    "transporte": [
+      "ubr",
+      "uber",
+      "stm"
+    ],
+    "cambio_de_monedas": [
+      "cambiosop",
+      "cambiostold",
+      "cambiostolc",
+      "cambio de moneda",
+      "cambio de monedas"
+    ],
+    "alquiler": [
+      "acsaal",
+      "acsa"
+    ],
+    "transferencias_bancarias": [
+      "cambiosst"
+    ],
+    "ahorros_inversiones": [
+      "plazo fijo",
+      "inversion",
+      "inversión",
+      "broker",
+      "fondo",
+      "etf",
+      "acciones",
+      "ahorro"
+    ],
+    "regalos": [
+      "gift",
+      "regalo",
+      "floreria"
+    ],
+    "viajes": [
+      "hotel",
+      "pasaje",
+      "turil",
+      "buque bus",
+      "buquebus"
+    ],
+    "vacaciones": [
+      "booking",
+      "airbnb"
+    ],
+    "ocio": [
+      "playstation",
+      "cine",
+      "bohemia",
+      "futbol",
+      "salida",
+      "padel",
+      "recrea"
+    ],
+    "ropa": [
+      "new balance",
+      "lemon",
+      "tiendamia",
+      "decathlon",
+      "pimenton",
+      "daniel cassin",
+      "lolita",
+      "ropa",
+      "sho"
+    ],
+    "belleza": [
+      "peluqueria",
+      "bath & body works",
+      "spa",
+      "perfume"
+    ],
+    "servicios": [
+      "paquete",
+      "seguro"
+    ],
+    "comisiones_bancarias": [
+      "comision",
+      "cambioscomi"
+    ],
+    "servicios_profesionales": [
+      "contador",
+      "psicologa",
+      "psicólogo",
+      "psicologo",
+      "abogado",
+      "estudio"
+    ],
+    "psicologo": [
+      "psicologa",
+      "psicólogo",
+      "psicologo",
+      "terapia"
+    ],
+    "hogar": [
+      "flores",
+      "hurban",
+      "antel",
+      "ute",
+      "riogas",
+      "todolandia"
+    ],
+    "salud": [
+      "mapfre",
+      "entrenate",
+      "punto vet",
+      "vet"
+    ],
+    "mascotas": [
+      "punto vet",
+      "mundocanino"
+    ],
+    "impuestos": [
+      "bps",
+      "cjppu",
+      "iva paquete"
+    ],
+    "retiro_efectivo": [
+      "retiro",
+      "cajero",
+      "bred"
+    ],
+    "suscripciones": [
+      "asociaci",
+      "openai",
+      "chatgpt",
+      "google one",
+      "playstation",
+      "preply"
+    ],
+    "transfer": [
+      "traspaso",
+      "ilink"
+    ],
+    "card_payment": [
+      "visa-ilink",
+      "pagos",
+      "pago tarjeta",
+      "tarjeta"
+    ],
+    "ingreso": [
+      "salario",
+      "sueldo",
+      "credito",
+      "cre.",
+      "cre ",
+      "deposito"
+    ]
+  }
+}

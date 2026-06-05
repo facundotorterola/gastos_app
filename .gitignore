@@ -1,0 +1,26 @@
+# Entorno local y secretos
+.env
+.venv/
+
+# Cachés y artefactos de Python
+__pycache__/
+.pycache/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Archivos del sistema/editor
+.DS_Store
+
+# Logs locales
+*.log
+
+# Datos sensibles o generados por la app
+data/analysis/
+data/normalized/
+data/raw/
+data/statements/*/
+!data/statements/README.md
+src/notifier/data/data*.json
