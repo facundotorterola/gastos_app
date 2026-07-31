@@ -61,6 +61,7 @@ def test_build_daily_digest_uses_yesterday_when_available():
     digest = build_daily_digest(transactions, today=date(2026, 5, 28))
 
     assert "🌅 Resumen de miércoles 27 de mayo" in digest
+    assert "📆 DÍA ANALIZADO" in digest
     assert "No encontré movimientos" not in digest
     assert "Supermercado (UYU): $1.200,00" in digest
     assert "🏦 Saldo al cierre" in digest
@@ -128,10 +129,83 @@ def test_build_daily_digest_counts_rule_based_overrides_as_expenses():
     assert "💸 Gastos del día" in digest
     assert "• UYU: $3.893,50 en 3 movimientos" in digest
     assert "🔁 Movimientos internos y pagos" not in digest
+    assert "🧠 Lectura del día" in digest
+    assert "la categoría más pesada fue psicólogo con $2.000,00" in digest
+    assert "el gasto más grande fue Traspaso A 1368010Ilink por $2.000,00" in digest
     assert "🔎 Detalle de salidas" in digest
     assert "Traspaso A 1368010Ilink (Psicólogo): $2.000,00" in digest
     assert "Deb. Cambiostold33073097 (Hogar): $1.800,00" in digest
     assert "• UYU: -$3.891,80" in digest
+
+
+def test_build_daily_digest_includes_last_7_days_expense_summary():
+    transactions = [
+        _tx(
+            tx_date="2026-05-21",
+            description="COMPRA FROG",
+            amount=-500.0,
+            tx_type="expense",
+            category="supermercado",
+        ),
+        _tx(
+            tx_date="2026-05-23",
+            description="COMPRA TEMPLO TOSTA",
+            amount=-700.0,
+            tx_type="expense",
+            category="salidas_a_comer",
+        ),
+        _tx(
+            tx_date="2026-05-27",
+            description="COMPRA MERCADITO RI",
+            amount=-1200.0,
+            tx_type="expense",
+            category="supermercado",
+            metadata={"raw_row": ["27/05/2026", "COMPRA MERCADITO RI", "1200", "24800"]},
+        ),
+    ]
+
+    digest = build_daily_digest(transactions, today=date(2026, 5, 28))
+
+    assert "🗓️ ÚLTIMOS 7 DÍAS" in digest
+    assert "📅 Período: 2026-05-21 a 2026-05-27" in digest
+    assert "• UYU: $2.400,00 en 3 movimientos" in digest
+    assert "🧠 Lectura de la semana" in digest
+    assert "• UYU: promedio por día con gasto $800,00" in digest
+    assert "• UYU: el día más cargado fue 2026-05-27 con $1.200,00" in digest
+    assert "• UYU: la categoría dominante fue supermercado con $1.700,00" in digest
+    assert "🧾 En qué se fue en la semana" in digest
+    assert "Supermercado (UYU): $1.700,00" in digest
+    assert "Salidas a comer (UYU): $700,00" in digest
+    assert "• 2026-05-27 (UYU): $1.200,00 en 1 movimiento" in digest
+    assert "• 2026-05-23 (UYU): $700,00 en 1 movimiento" in digest
+    assert "• 2026-05-21 (UYU): $500,00 en 1 movimiento" in digest
+    assert "🔎 Movimientos más pesados de la semana" in digest
+    assert "• 2026-05-27: Compra Mercadito Ri (Supermercado): $1.200,00" in digest
+
+
+def test_build_daily_digest_last_7_days_excludes_internal_payments():
+    transactions = [
+        _tx(
+            tx_date="2026-05-26",
+            description="DEB. VARIOS VISA-ILINK",
+            amount=-4500.0,
+            tx_type="expense",
+            category="card_payment",
+        ),
+        _tx(
+            tx_date="2026-05-27",
+            description="COMPRA MERCADITO RI",
+            amount=-1200.0,
+            tx_type="expense",
+            category="supermercado",
+        ),
+    ]
+
+    digest = build_daily_digest(transactions, today=date(2026, 5, 28))
+
+    assert "📅 Período: 2026-05-21 a 2026-05-27" in digest
+    assert "• UYU: $1.200,00 en 1 movimiento" in digest
+    assert "2026-05-26 (UYU): $4.500,00" not in digest
 
 
 def test_build_daily_digest_prefers_source_label_over_path():

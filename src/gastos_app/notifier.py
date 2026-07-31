@@ -133,6 +133,19 @@ def _prettify_description(description: str) -> str:
     return collapsed
 
 
+def _is_reportable_expense(transaction: NormalizedTransaction) -> bool:
+    return transaction.type == "expense" and transaction.category not in EXCLUDED_EXPENSE_CATEGORIES
+
+
+def _format_movement_count(count: int) -> str:
+    return f"{count} movimiento{'s' if count != 1 else ''}"
+
+
+def _append_section_header(lines: list[str], title: str) -> None:
+    lines.append("")
+    lines.append(title)
+
+
 def _coerce_float(value: object) -> Optional[float]:
     if value is None or value == "":
         return None
@@ -437,11 +450,7 @@ def build_daily_digest(
     target_date, fallback_for = _pick_target_date(transactions, today=today, requested_date=requested_date)
     target_iso = target_date.isoformat()
     day_transactions = [transaction for transaction in transactions if transaction.date == target_iso]
-    expenses = [
-        transaction
-        for transaction in day_transactions
-        if transaction.type == "expense" and transaction.category not in EXCLUDED_EXPENSE_CATEGORIES
-    ]
+    expenses = [transaction for transaction in day_transactions if _is_reportable_expense(transaction)]
     excluded_expenses = [
         transaction
         for transaction in day_transactions
@@ -488,13 +497,13 @@ def build_daily_digest(
     elif source_path:
         lines.append(f"🗂️ Fuente: {source_path}")
 
-    lines.append("")
+    _append_section_header(lines, "📆 DÍA ANALIZADO")
     if expenses:
         lines.append("💸 Gastos del día")
         for currency, total in sorted(expense_totals.items()):
             expense_count = sum(1 for transaction in expenses if transaction.currency == currency)
             lines.append(
-                f"• {currency}: {_format_money(total, currency)} en {expense_count} movimiento{'s' if expense_count != 1 else ''}"
+                f"• {currency}: {_format_money(total, currency)} en {_format_movement_count(expense_count)}"
             )
     else:
         lines.append("💸 No hubo gastos registrados para ese día.")
@@ -511,6 +520,29 @@ def build_daily_digest(
         ranked_categories = sorted(category_totals.items(), key=lambda item: item[1], reverse=True)
         for (currency, category), total in ranked_categories:
             lines.append(f"• {_humanize_category(category)} ({currency}): {_format_money(total, currency)}")
+
+        lines.append("")
+        lines.append("🧠 Lectura del día")
+        for currency in sorted(expense_totals):
+            currency_categories = [
+                ((item_currency, item_category), total)
+                for (item_currency, item_category), total in ranked_categories
+                if item_currency == currency
+            ]
+            top_category = currency_categories[0] if currency_categories else None
+            top_movement = max(
+                (transaction for transaction in expenses if transaction.currency == currency),
+                key=lambda item: abs(item.amount),
+                default=None,
+            )
+            if top_category is not None:
+                lines.append(
+                    f"• {currency}: la categoría más pesada fue {_humanize_category(top_category[0][1]).lower()} con {_format_money(top_category[1], currency)}"
+                )
+            if top_movement is not None:
+                lines.append(
+                    f"• {currency}: el gasto más grande fue {_prettify_description(top_movement.description)} por {_format_money(top_movement.amount, currency)}"
+                )
 
     if excluded_category_totals:
         lines.append("")
@@ -534,6 +566,95 @@ def build_daily_digest(
             lines.append(
                 f"• {_prettify_description(transaction.description)} ({_humanize_category(transaction.category)}): {_format_money(transaction.amount, transaction.currency)}{extra_note}"
             )
+
+    trailing_start = target_date - timedelta(days=6)
+    trailing_expenses = [
+        transaction
+        for transaction in transactions
+        if _is_reportable_expense(transaction)
+        and trailing_start <= _parse_iso_date(transaction.date) <= target_date
+    ]
+    trailing_totals: dict[str, float] = defaultdict(float)
+    trailing_daily_totals: dict[tuple[str, str], float] = defaultdict(float)
+    trailing_daily_counts: dict[tuple[str, str], int] = defaultdict(int)
+    trailing_category_totals: dict[tuple[str, str], float] = defaultdict(float)
+
+    for transaction in trailing_expenses:
+        trailing_totals[transaction.currency] += abs(transaction.amount)
+        trailing_daily_totals[(transaction.date, transaction.currency)] += abs(transaction.amount)
+        trailing_daily_counts[(transaction.date, transaction.currency)] += 1
+        trailing_category_totals[(transaction.currency, transaction.category)] += abs(transaction.amount)
+
+    if trailing_expenses:
+        _append_section_header(lines, "🗓️ ÚLTIMOS 7 DÍAS")
+        lines.append(f"📅 Período: {trailing_start.isoformat()} a {target_iso}")
+        lines.append("💸 Gastos de la semana")
+        for currency, total in sorted(trailing_totals.items()):
+            expense_count = sum(1 for transaction in trailing_expenses if transaction.currency == currency)
+            lines.append(
+                f"• {currency}: {_format_money(total, currency)} en {_format_movement_count(expense_count)}"
+            )
+
+        lines.append("")
+        lines.append("🧠 Lectura de la semana")
+        for currency, total in sorted(trailing_totals.items()):
+            currency_expenses = [transaction for transaction in trailing_expenses if transaction.currency == currency]
+            currency_categories = sorted(
+                [
+                    ((item_currency, item_category), amount)
+                    for (item_currency, item_category), amount in trailing_category_totals.items()
+                    if item_currency == currency
+                ],
+                key=lambda item: item[1],
+                reverse=True,
+            )
+            currency_daily_totals = sorted(
+                [
+                    ((tx_date, item_currency), amount)
+                    for (tx_date, item_currency), amount in trailing_daily_totals.items()
+                    if item_currency == currency
+                ],
+                key=lambda item: item[1],
+                reverse=True,
+            )
+            active_days = len({transaction.date for transaction in currency_expenses}) or 1
+            lines.append(
+                f"• {currency}: promedio por día con gasto {_format_money(total / active_days, currency)}"
+            )
+            if currency_daily_totals:
+                strongest_day = currency_daily_totals[0]
+                lines.append(
+                    f"• {currency}: el día más cargado fue {strongest_day[0][0]} con {_format_money(strongest_day[1], currency)}"
+                )
+            if currency_categories:
+                top_category = currency_categories[0]
+                lines.append(
+                    f"• {currency}: la categoría dominante fue {_humanize_category(top_category[0][1]).lower()} con {_format_money(top_category[1], currency)}"
+                )
+
+        lines.append("")
+        lines.append("🧾 En qué se fue en la semana")
+        ranked_week_categories = sorted(trailing_category_totals.items(), key=lambda item: item[1], reverse=True)
+        for (currency, category), total in ranked_week_categories:
+            lines.append(f"• {_humanize_category(category)} ({currency}): {_format_money(total, currency)}")
+
+        lines.append("")
+        lines.append("🗓️ Día por día")
+        ranked_days = sorted(trailing_daily_totals.items(), key=lambda item: item[0][0], reverse=True)
+        for (tx_date, currency), total in ranked_days:
+            expense_count = trailing_daily_counts[(tx_date, currency)]
+            lines.append(
+                f"• {tx_date} ({currency}): {_format_money(total, currency)} en {_format_movement_count(expense_count)}"
+            )
+
+        top_week_expenses = sorted(trailing_expenses, key=lambda item: abs(item.amount), reverse=True)[:5]
+        if top_week_expenses:
+            lines.append("")
+            lines.append("🔎 Movimientos más pesados de la semana")
+            for transaction in top_week_expenses:
+                lines.append(
+                    f"• {transaction.date}: {_prettify_description(transaction.description)} ({_humanize_category(transaction.category)}): {_format_money(transaction.amount, transaction.currency)}"
+                )
 
     if closing_balances:
         lines.append("")
