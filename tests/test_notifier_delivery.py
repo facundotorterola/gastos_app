@@ -195,6 +195,40 @@ def test_main_con_text_envia_el_literal_sin_leer_movimientos(tmp_path, monkeypat
     assert "telegram: enviado (200)" in capsys.readouterr().out
 
 
+def test_main_con_text_file_envia_el_multilinea_completo(tmp_path, monkeypatch, capsys):
+    env_file = tmp_path / ".env"
+    env_file.write_text("TELEGRAM_BOT_TOKEN=bot-token\nTELEGRAM_CHAT_ID=123456\n", encoding="utf-8")
+    aviso = tmp_path / "aviso.txt"
+    # Con BOM y salto final, que es exactamente como lo escribe Set-Content de PowerShell.
+    aviso.write_text("GastosApp: fallo (exit 1)\n\nEl login no avanzo 3/3\n", encoding="utf-8-sig")
+    enviados: list[tuple[str, list[str]]] = []
+
+    monkeypatch.setattr(
+        "gastos_app.notifier_delivery.deliver_message",
+        lambda message, channels, timeout_seconds: enviados.append((message, channels))
+        or [_FakeResponseResult("telegram")],
+    )
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "notifier-delivery",
+            "--env-file",
+            str(env_file),
+            "--channel",
+            "telegram",
+            "--text-file",
+            str(aviso),
+        ],
+    )
+
+    main()
+
+    # El mensaje tiene que llegar entero: el bug era que PowerShell lo partia en args.
+    assert enviados == [("GastosApp: fallo (exit 1)\n\nEl login no avanzo 3/3", ["telegram"])]
+    assert "telegram: enviado (200)" in capsys.readouterr().out
+
+
 class _FakeResponseResult:
     def __init__(self, channel: str):
         self.channel = channel

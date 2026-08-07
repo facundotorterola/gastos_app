@@ -56,11 +56,18 @@ if (-not $alreadyNotified) {
 
     $text = "GastosApp: la corrida de $stamp fallo (exit $code) y no se envio el resumen.`n`n$reason`n`nReintenta en el proximo inicio de sesion. Log: daily.log"
 
-    & (Join-Path $root '.venv\Scripts\gastos-notify-send.exe') --channel telegram --text $text 2>&1 |
+    # Via archivo y no --text: PowerShell parte un argumento con saltos de linea en
+    # varios args y el envio muere con "unrecognized arguments".
+    $textFile = Join-Path $env:TEMP 'gastos_app_failure_notice.txt'
+    Set-Content -Path $textFile -Value $text -Encoding utf8
+
+    & (Join-Path $root '.venv\Scripts\gastos-notify-send.exe') --channel telegram --text-file $textFile 2>&1 |
         ForEach-Object { $_.ToString() } |
         Add-Content -Path $log -Encoding utf8
+    $sendCode = $LASTEXITCODE
+    Remove-Item $textFile -Force -ErrorAction SilentlyContinue
 
-    if ($LASTEXITCODE -eq 0) {
+    if ($sendCode -eq 0) {
         Set-Content -Path $notified -Value $today -Encoding ascii
         Add-Content -Path $log -Value "---- aviso de falla enviado ----" -Encoding utf8
     } else {

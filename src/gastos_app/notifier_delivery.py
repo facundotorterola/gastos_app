@@ -56,6 +56,14 @@ def _parse_args() -> argparse.Namespace:
         help="Envia este texto literal en vez del resumen diario. Sirve para avisos de error.",
     )
     parser.add_argument(
+        "--text-file",
+        type=Path,
+        help=(
+            "Igual que --text pero leyendo el contenido de un archivo UTF-8. Usalo para "
+            "mensajes multilinea: PowerShell parte los argumentos con saltos de linea."
+        ),
+    )
+    parser.add_argument(
         "--today",
         help="Fecha actual en formato YYYY-MM-DD para pruebas o simulaciones.",
     )
@@ -193,7 +201,10 @@ def main() -> None:
     if args.env_file:
         load_env_file(Path(args.env_file), required=Path(args.env_file) != DEFAULT_ENV_FILE)
 
-    if args.text:
+    if args.text_file:
+        # utf-8-sig porque Set-Content de PowerShell escribe BOM.
+        message = args.text_file.read_text(encoding="utf-8-sig").rstrip("\n")
+    elif args.text:
         # Un aviso de error no puede depender de leer los movimientos: justamente
         # se manda cuando el scraping no dejo data que leer.
         message = args.text
