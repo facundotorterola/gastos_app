@@ -46,9 +46,10 @@ if (Test-Path $notified) {
 }
 
 if (-not $alreadyNotified) {
-    # El motivo real esta en las ultimas lineas utiles del log; el resto es ruido
-    # de trackers que el scraper igual loguea.
-    $noise  = 'we-stats\.com|googlesyndication|^\s*payload:|^>>> |^<<< '
+    # El motivo real esta en las ultimas lineas utiles del log. Descartamos el ruido
+    # de trackers que el scraper igual loguea y las lineas de bookkeeping del propio
+    # script (==== stamp ====, ---- exit code ----), que si no se comen los 3 slots.
+    $noise  = 'we-stats\.com|googlesyndication|^\s*payload:|^>>> |^<<< |^==== |^---- '
     $reason = (Get-Content $log -Tail 400 -Encoding utf8 |
         Where-Object { $_ -notmatch $noise -and $_.Trim() -ne '' } |
         Select-Object -Last 3) -join ' / '
