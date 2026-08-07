@@ -20,6 +20,26 @@ from gastos_app.storage import write_json
 DEFAULT_URL = "https://www.itau.com.uy/inst/"
 LOGIN_URL_HINTS = ("login", "auth", "token", "session", "procesar", "documento")
 DEFAULT_OUTPUT_DIR = ROOT_DIR / "src" / "notifier" / "data"
+# El link del mes actual aparece visible antes de que el JS que dispara el XHR
+# quede bindeado; sin esta espera el click no produce ninguna request.
+DEFAULT_SETTLE_MS = 2500
+DEFAULT_MES_ACTUAL_ATTEMPTS = 3
+DEFAULT_LOGIN_ATTEMPTS = 3
+# Despues del login exitoso Itau redirige de itau.com.uy a itaulink.com.uy; si la
+# URL no cambia de host el submit no salio, por mas que el click se haya hecho.
+LOGGED_IN_URL_HINT = "itaulink.com.uy"
+# Trackers de la home de Itau que no aportan nada al scraping y pueden demorar
+# el domcontentloaded mas alla del timeout; los cortamos antes de que salgan.
+BLOCKED_HOSTS = (
+    "googletagmanager.com",
+    "google-analytics.com",
+    "googleadservices.com",
+    "googleads.g.doubleclick.net",
+    "ad.doubleclick.net",
+    "analytics.tiktok.com",
+    "analytics-ipv6.tiktokw.us",
+    "we-stats.com",
+)
 
 
 def _parse_args() -> argparse.Namespace:
@@ -69,7 +89,36 @@ def _parse_args() -> argparse.Namespace:
         default=60000,
         help="Tiempo de espera luego del click para inspeccion manual o carga posterior.",
     )
+    parser.add_argument(
+        "--settle-ms",
+        type=int,
+        default=DEFAULT_SETTLE_MS,
+        help="Espera entre que el link del mes actual se vuelve visible y el click, para que el JS quede bindeado.",
+    )
+    parser.add_argument(
+        "--mes-actual-attempts",
+        type=int,
+        default=DEFAULT_MES_ACTUAL_ATTEMPTS,
+        help="Cantidad de clicks a reintentar sobre a#linkMesActual hasta capturar el JSON.",
+    )
+    parser.add_argument(
+        "--login-attempts",
+        type=int,
+        default=DEFAULT_LOGIN_ATTEMPTS,
+        help="Cantidad de submits a reintentar en el login hasta que Itau redirija a itaulink.",
+    )
     return parser.parse_args()
+
+
+BLOCKED_PATHS = ("/ccm/collect", "/rmkt/collect", "/pagead/viewthroughconversion")
+
+
+def _block_trackers(route: Any) -> None:
+    url = route.request.url.lower()
+    if any(host in url for host in BLOCKED_HOSTS) or any(path in url for path in BLOCKED_PATHS):
+        route.abort()
+        return
+    route.continue_()
 
 
 def _log_request(request: Request) -> None:
@@ -105,15 +154,89 @@ def _save_payload(payload: Any, output_dir: Path) -> Path:
     return output_path
 
 
-def _click_when_visible(page: Any, selector: str, *, wait_ms: int, success_message: str, failure_message: str) -> bool:
+def _click_when_visible(
+    page: Any,
+    selector: str,
+    *,
+    wait_ms: int,
+    success_message: str,
+    failure_message: str,
+    settle_ms: int = 0,
+) -> bool:
     try:
         page.locator(selector).wait_for(state="visible", timeout=wait_ms)
+        if settle_ms > 0:
+            page.wait_for_timeout(settle_ms)
         page.locator(selector).click()
         print(success_message)
         return True
     except PlaywrightTimeoutError:
         print(failure_message)
         return False
+
+
+def _is_logged_in_url(url: str) -> bool:
+    return LOGGED_IN_URL_HINT in (url or "")
+
+
+def _is_logged_in(page: Any) -> bool:
+    return _is_logged_in_url(page.url)
+
+
+def _login(
+    page: Any,
+    *,
+    url: str,
+    documento: str,
+    password: str,
+    wait_ms: int,
+    settle_ms: int,
+    attempts: int,
+) -> bool:
+    """Completa el formulario y confirma que Itau redirigio a itaulink.
+
+    El click solo no alcanza: si el JS del form todavia no quedo bindeado el submit
+    no sale y la pagina se queda muda, sin ningun POST a doLogin. Por eso esperamos
+    settle_ms antes de clickear y despues verificamos el redirect en vez de asumir
+    que entramos.
+    """
+    attempts = max(attempts, 1)
+    per_attempt_ms = max(wait_ms // attempts, 5000)
+
+    for attempt in range(1, attempts + 1):
+        if _is_logged_in(page):
+            return True
+
+        try:
+            page.locator("#documento").wait_for(state="visible", timeout=per_attempt_ms)
+        except PlaywrightTimeoutError:
+            print(f"No aparecio el formulario de login en el intento {attempt}/{attempts}.")
+            if attempt < attempts:
+                page.goto(url, wait_until="domcontentloaded", timeout=per_attempt_ms)
+            continue
+
+        if settle_ms > 0:
+            page.wait_for_timeout(settle_ms)
+
+        page.locator("#documento").fill(documento)
+        page.locator("#pass").fill(password)
+        page.locator("#vprocesar").click()
+
+        try:
+            page.wait_for_url(_is_logged_in_url, timeout=per_attempt_ms)
+        except PlaywrightTimeoutError:
+            print(
+                f"El login no avanzo en el intento {attempt}/{attempts}; "
+                f"sigo en {page.url} (el submit no salio)."
+            )
+            if attempt < attempts:
+                page.goto(url, wait_until="domcontentloaded", timeout=per_attempt_ms)
+            continue
+
+        print(f"Login OK en el intento {attempt}/{attempts}; estoy en {page.url}.")
+        return True
+
+    return False
 
 
 def run_scrape(
@@ -125,6 +248,9 @@ def run_scrape(
     output_dir: Path = DEFAULT_OUTPUT_DIR,
     headless: bool = False,
     wait_ms: int = 60000,
+    settle_ms: int = DEFAULT_SETTLE_MS,
+    mes_actual_attempts: int = DEFAULT_MES_ACTUAL_ATTEMPTS,
+    login_attempts: int = DEFAULT_LOGIN_ATTEMPTS,
 ) -> Optional[Path]:
     captured: dict[str, Any] = {"payload": None, "url": None}
 
@@ -145,21 +271,29 @@ def run_scrape(
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(headless=headless)
         page = browser.new_page()
+        page.route("**/*", _block_trackers)
         page.on("request", _log_request)
         page.on("response", _log_response)
         page.on("response", _capture_movimientos_response)
-        page.goto(url, wait_until="domcontentloaded")
+        # Sin timeout explicito goto usa el default de 30s de Playwright e ignora
+        # wait_ms, que es lo que respeta el resto de las esperas del scraper.
+        page.goto(url, wait_until="domcontentloaded", timeout=wait_ms)
 
-        page.locator("#documento").fill(documento)
-        page.locator("#pass").fill(password)
-        page.locator("#vprocesar").click()
+        if not _login(
+            page,
+            url=url,
+            documento=documento,
+            password=password,
+            wait_ms=wait_ms,
+            settle_ms=settle_ms,
+            attempts=login_attempts,
+        ):
+            # Sin login no tiene sentido esperar los selectores de adentro: son
+            # minutos de timeouts para terminar igual sin data.
+            print(f"No pude loguearme en {url} despues de {max(login_attempts, 1)} intentos.")
+            browser.close()
+            return None
 
-        try:
-            page.wait_for_load_state("networkidle", timeout=wait_ms)
-        except PlaywrightTimeoutError:
-            page.wait_for_timeout(wait_ms)
-
-        print(f"Documento cargado en {url} y click realizado en #vprocesar.")
         _click_when_visible(
             page,
             "#cajasDeAhorro",
@@ -177,23 +311,40 @@ def run_scrape(
                 success_message=f"Click realizado en {href_selector}.",
                 failure_message=f"No aparecio ningun link con href={account_href} dentro del tiempo de espera.",
             )
+            try:
+                page.wait_for_load_state("networkidle", timeout=wait_ms)
+            except PlaywrightTimeoutError:
+                pass
         else:
             print("No se configuro --account-href o ITAU_ACCOUNT_HREF; omito el click del link final.")
 
-        _click_when_visible(
-            page,
-            "a#linkMesActual",
-            wait_ms=wait_ms,
-            success_message="Click realizado en a#linkMesActual para forzar la carga del mes actual.",
-            failure_message="No aparecio a#linkMesActual dentro del tiempo de espera.",
-        )
-
-        deadline_ms = wait_ms
-        elapsed_ms = 0
         poll_ms = 500
-        while captured["payload"] is None and elapsed_ms < deadline_ms:
-            page.wait_for_timeout(poll_ms)
-            elapsed_ms += poll_ms
+        attempt_budget_ms = max(wait_ms // max(mes_actual_attempts, 1), poll_ms)
+        for attempt in range(1, mes_actual_attempts + 1):
+            if captured["payload"] is not None:
+                break
+
+            clicked = _click_when_visible(
+                page,
+                "a#linkMesActual",
+                wait_ms=wait_ms,
+                settle_ms=settle_ms,
+                success_message=(
+                    "Click realizado en a#linkMesActual para forzar la carga del mes actual "
+                    f"(intento {attempt}/{mes_actual_attempts})."
+                ),
+                failure_message="No aparecio a#linkMesActual dentro del tiempo de espera.",
+            )
+            if not clicked:
+                break
+
+            elapsed_ms = 0
+            while captured["payload"] is None and elapsed_ms < attempt_budget_ms:
+                page.wait_for_timeout(poll_ms)
+                elapsed_ms += poll_ms
+
+            if captured["payload"] is None and attempt < mes_actual_attempts:
+                print(f"Sin JSON tras el intento {attempt}; reintento el click.")
 
         if captured["payload"] is not None:
             saved_path = _save_payload(captured["payload"], output_dir)
@@ -236,6 +387,9 @@ def main() -> None:
         output_dir=args.output_dir,
         headless=args.headless,
         wait_ms=args.wait_ms,
+        settle_ms=args.settle_ms,
+        mes_actual_attempts=args.mes_actual_attempts,
+        login_attempts=args.login_attempts,
     )
 
 
