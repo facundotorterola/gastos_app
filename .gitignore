@@ -24,3 +24,7 @@ data/raw/
 data/statements/*/
 !data/statements/README.md
 src/notifier/data/data*.json
+
+# Marcadores de la tarea programada diaria (ver run_daily.ps1)
+.last_success
+.last_failure_notice

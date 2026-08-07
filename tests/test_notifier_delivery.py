@@ -161,6 +161,40 @@ def test_main_supports_dry_run_for_both_channels(tmp_path, monkeypatch, capsys):
     assert "Dry run OK para: whatsapp, telegram" in output
 
 
+def test_main_con_text_envia_el_literal_sin_leer_movimientos(tmp_path, monkeypatch, capsys):
+    env_file = tmp_path / ".env"
+    env_file.write_text("TELEGRAM_BOT_TOKEN=bot-token\nTELEGRAM_CHAT_ID=123456\n", encoding="utf-8")
+    enviados: list[tuple[str, list[str]]] = []
+
+    def _boom(*args, **kwargs):
+        raise AssertionError("un aviso de error no puede depender de leer los movimientos")
+
+    monkeypatch.setattr("gastos_app.notifier_delivery.load_notification_transactions", _boom)
+    monkeypatch.setattr(
+        "gastos_app.notifier_delivery.deliver_message",
+        lambda message, channels, timeout_seconds: enviados.append((message, channels))
+        or [_FakeResponseResult("telegram")],
+    )
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "notifier-delivery",
+            "--env-file",
+            str(env_file),
+            "--channel",
+            "telegram",
+            "--text",
+            "GastosApp: la corrida fallo (exit 1)",
+        ],
+    )
+
+    main()
+
+    assert enviados == [("GastosApp: la corrida fallo (exit 1)", ["telegram"])]
+    assert "telegram: enviado (200)" in capsys.readouterr().out
+
+
 class _FakeResponseResult:
     def __init__(self, channel: str):
         self.channel = channel

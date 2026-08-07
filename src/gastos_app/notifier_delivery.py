@@ -52,6 +52,10 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument("--date", help="Fecha objetivo en formato YYYY-MM-DD.")
     parser.add_argument("--source", type=Path, help="JSON fuente opcional para los movimientos.")
     parser.add_argument(
+        "--text",
+        help="Envia este texto literal en vez del resumen diario. Sirve para avisos de error.",
+    )
+    parser.add_argument(
         "--today",
         help="Fecha actual en formato YYYY-MM-DD para pruebas o simulaciones.",
     )
@@ -189,21 +193,26 @@ def main() -> None:
     if args.env_file:
         load_env_file(Path(args.env_file), required=Path(args.env_file) != DEFAULT_ENV_FILE)
 
-    today = _parse_iso_date(args.today) if args.today else None
-    try:
-        transactions, source_path, source_label = load_notification_transactions(
-            args.source,
-            requested_date=args.date,
-        )
-        message = build_daily_digest(
-            transactions,
-            today=today,
-            requested_date=args.date,
-            source_path=source_path,
-            source_label=source_label,
-        )
-    except ValueError as error:
-        raise SystemExit(str(error)) from None
+    if args.text:
+        # Un aviso de error no puede depender de leer los movimientos: justamente
+        # se manda cuando el scraping no dejo data que leer.
+        message = args.text
+    else:
+        today = _parse_iso_date(args.today) if args.today else None
+        try:
+            transactions, source_path, source_label = load_notification_transactions(
+                args.source,
+                requested_date=args.date,
+            )
+            message = build_daily_digest(
+                transactions,
+                today=today,
+                requested_date=args.date,
+                source_path=source_path,
+                source_label=source_label,
+            )
+        except ValueError as error:
+            raise SystemExit(str(error)) from None
 
     if args.print_message or args.dry_run:
         print(message)
