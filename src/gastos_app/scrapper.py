@@ -592,8 +592,24 @@ def _login(
         page.locator("#vprocesar").click()
 
         try:
-            page.wait_for_url(_is_logged_in_url, timeout=per_attempt_ms)
+            # `commit` y no el `load` que trae por default: lo unico que nos importa
+            # es que la navegacion del submit haya sido aceptada. La home de itaulink
+            # arrastra trackers (we-stats, qualtrics, googlesyndication) que estiran
+            # el `load` mas alla del presupuesto del intento, y ahi el wait explota
+            # con el redirect ya hecho. Cada paso siguiente espera su propio elemento.
+            page.wait_for_url(
+                _is_logged_in_url, wait_until="commit", timeout=per_attempt_ms
+            )
         except PlaywrightTimeoutError:
+            # Un timeout no prueba que el submit no haya salido. Si la URL ya es la de
+            # itaulink estamos adentro, y volver al form por las dudas tira una sesion
+            # buena para reintentar exactamente lo mismo.
+            if _is_logged_in(page):
+                print(
+                    f"El login redirigio tarde en el intento {attempt}/{attempts}; "
+                    f"estoy en {page.url}."
+                )
+                return True
             print(
                 f"El login no avanzo en el intento {attempt}/{attempts}; "
                 f"sigo en {page.url} (el submit no salio)."

@@ -31,9 +31,18 @@ class _FakeLoginPage:
     LOGIN_URL = "https://www.itau.com.uy/inst/"
     HOME_URL = "https://www.itaulink.com.uy/trx/"
 
-    def __init__(self, *, submits_needed: int = 1, form_visible: bool = True):
+    def __init__(
+        self,
+        *,
+        submits_needed: int = 1,
+        form_visible: bool = True,
+        stall_wait_for_url: bool = False,
+    ):
         self.submits_needed = submits_needed
         self.form_visible = form_visible
+        # Simula la home lenta de itaulink: el redirect ya paso pero el wait explota
+        # igual porque lo que no termina es la carga de la pagina, no la navegacion.
+        self.stall_wait_for_url = stall_wait_for_url
         self.url = self.LOGIN_URL
         self.submits = 0
         self.events: list[tuple] = []
@@ -45,9 +54,9 @@ class _FakeLoginPage:
     def wait_for_timeout(self, ms: int) -> None:
         self.events.append(("wait_for_timeout", ms))
 
-    def wait_for_url(self, predicate, *, timeout: int) -> None:
-        self.events.append(("wait_for_url", timeout))
-        if not predicate(self.url):
+    def wait_for_url(self, predicate, *, timeout: int, wait_until: str = "load") -> None:
+        self.events.append(("wait_for_url", timeout, wait_until))
+        if self.stall_wait_for_url or not predicate(self.url):
             raise PlaywrightTimeoutError("la URL no cambio")
 
     def goto(self, url: str, **kwargs) -> None:
@@ -300,6 +309,51 @@ def test_login_reintenta_cuando_el_submit_no_sale(capsys):
     assert ("goto", page.LOGIN_URL) in page.events
     assert "El login no avanzo en el intento 1/3" in output
     assert "Login OK en el intento 2/3" in output
+
+
+def test_login_acepta_el_redirect_aunque_el_wait_haya_expirado(capsys):
+    # La falla que dejo sin corrida al 12, 14 y 16 de setiembre: el POST a doLogin
+    # salio y devolvio 302, pero el wait se colgo esperando el `load` de la home
+    # (trackers) y expiro con la sesion ya abierta. Volver al form tiraba una sesion
+    # buena y repetia lo mismo hasta agotar los intentos.
+    page = _FakeLoginPage(stall_wait_for_url=True)
+
+    assert (
+        _login(
+            page,
+            url=page.LOGIN_URL,
+            documento="1",
+            password="2",
+            wait_ms=60000,
+            settle_ms=0,
+            attempts=3,
+        )
+        is True
+    )
+
+    output = capsys.readouterr().out
+    assert page.submits == 1
+    assert ("goto", page.LOGIN_URL) not in page.events
+    assert "El login redirigio tarde en el intento 1/3" in output
+
+
+def test_login_espera_el_redirect_sin_esperar_la_carga_completa():
+    # `load` es justo lo que no podemos esperar: los trackers de la home lo estiran
+    # mas alla del presupuesto del intento.
+    page = _FakeLoginPage()
+
+    _login(
+        page,
+        url=page.LOGIN_URL,
+        documento="1",
+        password="2",
+        wait_ms=60000,
+        settle_ms=0,
+        attempts=3,
+    )
+
+    waits = [event for event in page.events if event[0] == "wait_for_url"]
+    assert waits == [("wait_for_url", 20000, "commit")]
 
 
 def test_login_devuelve_false_cuando_nunca_redirige(capsys):
