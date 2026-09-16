@@ -136,8 +136,8 @@ def test_main_supports_dry_run_for_both_channels(tmp_path, monkeypatch, capsys):
         lambda source, requested_date=None: ([], None, "Itaú"),
     )
     monkeypatch.setattr(
-        "gastos_app.notifier_delivery.build_daily_digest",
-        lambda *args, **kwargs: "Resumen generado",
+        "gastos_app.notifier_delivery.build_notification_messages",
+        lambda *args, **kwargs: [("daily", "Resumen generado")],
     )
     monkeypatch.setattr(
         sys,

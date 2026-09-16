@@ -3,10 +3,11 @@ from __future__ import annotations
 from collections import defaultdict
 from datetime import datetime
 
+from gastos_app.config import SAVINGS_CATEGORIES
 from gastos_app.models import NormalizedTransaction
 
 
-EXCLUDED_EXPENSE_CATEGORIES = {"transfer", "card_payment"}
+EXCLUDED_EXPENSE_CATEGORIES = {"transfer", "card_payment"} | SAVINGS_CATEGORIES
 
 
 def _month_key(transaction: NormalizedTransaction) -> str:
@@ -22,7 +23,12 @@ def build_report(transactions: list[NormalizedTransaction]) -> dict:
     for transaction in transactions:
         month = _month_key(transaction)
         signless = abs(transaction.amount)
-        if transaction.type == "income":
+        if transaction.transfer_group == "refund":
+            # Devolucion de IVA o reverso de compra: no es ingreso, es gasto que
+            # volvio. Descuenta de la categoria que lo origino.
+            monthly_summary[month][transaction.currency]["expense"] -= signless
+            expenses_by_category[transaction.currency][transaction.category] -= signless
+        elif transaction.type == "income":
             monthly_summary[month][transaction.currency]["income"] += signless
         elif transaction.category not in EXCLUDED_EXPENSE_CATEGORIES:
             monthly_summary[month][transaction.currency]["expense"] += signless

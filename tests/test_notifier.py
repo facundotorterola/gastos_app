@@ -6,7 +6,19 @@ from typing import Optional
 import pytest
 
 from gastos_app.models import NormalizedTransaction
-from gastos_app.notifier import _load_json_transactions, build_daily_digest, load_notification_transactions, main
+from gastos_app.notifier import (
+    _load_json_transactions,
+    _prettify_description,
+    build_daily_digest,
+    build_notification_messages,
+    build_weekly_shared_digest,
+    is_weekly_report_day,
+    load_notification_transactions,
+    load_range_transactions,
+    main,
+    previous_week_range,
+    resolve_shared_split,
+)
 
 
 def _tx(
@@ -60,13 +72,12 @@ def test_build_daily_digest_uses_yesterday_when_available():
 
     digest = build_daily_digest(transactions, today=date(2026, 5, 28))
 
-    assert "🌅 Resumen de miércoles 27 de mayo" in digest
-    assert "📆 DÍA ANALIZADO" in digest
-    assert "No encontré movimientos" not in digest
-    assert "Supermercado (UYU): $1.200,00" in digest
-    assert "🏦 Saldo al cierre" in digest
-    assert "• UYU: $24.825,00" in digest
-    assert "• UYU: -$1.175,00" in digest
+    assert digest.startswith("🌅 Miércoles 27 de mayo")
+    assert "Sin movimientos el" not in digest
+    assert "💸 Gastos $1.200 · 1 movimiento" in digest
+    assert "💚 Ingresos $25" in digest
+    assert "• Supermercado $1.200" in digest
+    assert "📊 Neto -$1.175 · Saldo $24.825" in digest
 
 
 def test_build_daily_digest_falls_back_to_latest_available_day():
@@ -83,9 +94,9 @@ def test_build_daily_digest_falls_back_to_latest_available_day():
 
     digest = build_daily_digest(transactions, today=date(2026, 5, 28))
 
-    assert "🌅 Resumen de lunes 30 de marzo" in digest
-    assert "📌 No encontré movimientos para 2026-05-27" in digest
-    assert "Salidas a comer (UYU): $890,00" in digest
+    assert digest.startswith("🌅 Lunes 30 de marzo")
+    assert "📌 Sin movimientos el miércoles 27 de mayo" in digest
+    assert "• Salidas a comer $890" in digest
 
 
 def test_build_daily_digest_counts_rule_based_overrides_as_expenses():
@@ -126,33 +137,22 @@ def test_build_daily_digest_counts_rule_based_overrides_as_expenses():
 
     digest = build_daily_digest(transactions, today=date(2026, 5, 28))
 
-    assert "💸 Gastos del día" in digest
-    assert "• UYU: $3.893,50 en 3 movimientos" in digest
-    assert "🔁 Movimientos internos y pagos" not in digest
-    assert "🧠 Lectura del día" in digest
-    assert "la categoría más pesada fue psicólogo con $2.000,00" in digest
-    assert "el gasto más grande fue Traspaso A 1368010Ilink por $2.000,00" in digest
-    assert "🔎 Detalle de salidas" in digest
-    assert "Traspaso A 1368010Ilink (Psicólogo): $2.000,00" in digest
-    assert "Deb. Cambiostold33073097 (Hogar): $1.800,00" in digest
-    assert "• UYU: -$3.891,80" in digest
+    assert "💸 Gastos $3.894 · 3 movimientos" in digest
+    assert "🔁 Internos (no cuentan como gasto)" not in digest
+    assert "🔎 Movimientos" in digest
+    assert "• Traspaso A 1368010Ilink $2.000 · psicólogo" in digest
+    assert "• Cambiostold $1.800 · hogar" in digest
+    assert "Neto -$3.892" in digest
 
 
-def test_build_daily_digest_includes_last_7_days_expense_summary():
+def test_build_daily_digest_flags_internal_movements_apart():
     transactions = [
         _tx(
-            tx_date="2026-05-21",
-            description="COMPRA FROG",
-            amount=-500.0,
+            tx_date="2026-05-27",
+            description="DEB. VARIOS VISA-ILINK",
+            amount=-4500.0,
             tx_type="expense",
-            category="supermercado",
-        ),
-        _tx(
-            tx_date="2026-05-23",
-            description="COMPRA TEMPLO TOSTA",
-            amount=-700.0,
-            tx_type="expense",
-            category="salidas_a_comer",
+            category="card_payment",
         ),
         _tx(
             tx_date="2026-05-27",
@@ -160,30 +160,96 @@ def test_build_daily_digest_includes_last_7_days_expense_summary():
             amount=-1200.0,
             tx_type="expense",
             category="supermercado",
-            metadata={"raw_row": ["27/05/2026", "COMPRA MERCADITO RI", "1200", "24800"]},
         ),
     ]
 
     digest = build_daily_digest(transactions, today=date(2026, 5, 28))
 
-    assert "🗓️ ÚLTIMOS 7 DÍAS" in digest
-    assert "📅 Período: 2026-05-21 a 2026-05-27" in digest
-    assert "• UYU: $2.400,00 en 3 movimientos" in digest
-    assert "🧠 Lectura de la semana" in digest
-    assert "• UYU: promedio por día con gasto $800,00" in digest
-    assert "• UYU: el día más cargado fue 2026-05-27 con $1.200,00" in digest
-    assert "• UYU: la categoría dominante fue supermercado con $1.700,00" in digest
-    assert "🧾 En qué se fue en la semana" in digest
-    assert "Supermercado (UYU): $1.700,00" in digest
-    assert "Salidas a comer (UYU): $700,00" in digest
-    assert "• 2026-05-27 (UYU): $1.200,00 en 1 movimiento" in digest
-    assert "• 2026-05-23 (UYU): $700,00 en 1 movimiento" in digest
-    assert "• 2026-05-21 (UYU): $500,00 en 1 movimiento" in digest
-    assert "🔎 Movimientos más pesados de la semana" in digest
-    assert "• 2026-05-27: Compra Mercadito Ri (Supermercado): $1.200,00" in digest
+    assert "💸 Gastos $1.200 · 1 movimiento" in digest
+    assert "🔁 Internos (no cuentan como gasto)" in digest
+    assert "• Pago de tarjeta $4.500" in digest
 
 
-def test_build_daily_digest_last_7_days_excludes_internal_payments():
+def test_build_daily_digest_caps_the_movement_list():
+    transactions = [
+        _tx(
+            tx_date="2026-05-27",
+            description=f"COMPRA COMERCIO {index}",
+            amount=-(100.0 + index),
+            tx_type="expense",
+            category="otros",
+        )
+        for index in range(12)
+    ]
+
+    digest = build_daily_digest(transactions, today=date(2026, 5, 28))
+
+    assert "• Comercio 11 $111 · otros" in digest
+    assert "• +4 movimientos más por $406" in digest
+    assert "Comercio 0" not in digest
+
+
+def test_build_daily_digest_omits_the_weekly_block_outside_monday():
+    transactions = [
+        _tx(
+            tx_date="2026-05-27",
+            description="COMPRA MERCADITO RI",
+            amount=-1200.0,
+            tx_type="expense",
+            category="supermercado",
+        ),
+    ]
+
+    digest = build_daily_digest(transactions, today=date(2026, 5, 28))
+
+    assert "SEMANA" not in digest
+
+
+def test_build_daily_digest_adds_the_closed_previous_week_on_monday():
+    transactions = [
+        # Domingo anterior a la semana reportada: no debe entrar.
+        _tx(
+            tx_date="2026-05-24",
+            description="COMPRA VIEJO",
+            amount=-9999.0,
+            tx_type="expense",
+            category="otros",
+        ),
+        _tx(
+            tx_date="2026-05-25",
+            description="COMPRA FROG",
+            amount=-500.0,
+            tx_type="expense",
+            category="supermercado",
+        ),
+        _tx(
+            tx_date="2026-05-28",
+            description="COMPRA TEMPLO TOSTA",
+            amount=-700.0,
+            tx_type="expense",
+            category="salidas_a_comer",
+        ),
+        _tx(
+            tx_date="2026-05-31",
+            description="COMPRA MERCADITO RI",
+            amount=-1200.0,
+            tx_type="expense",
+            category="supermercado",
+        ),
+    ]
+
+    digest = build_daily_digest(transactions, today=date(2026, 6, 1))
+
+    assert "🗓️ SEMANA 25 al 31 de mayo" in digest
+    assert "💸 Total $2.400 · 3 movimientos · $343/día" in digest
+    assert "• Supermercado $1.700 · 71%" in digest
+    assert "• Salidas a comer $700 · 29%" in digest
+    assert "📅 Día más caro: domingo 31 de mayo con $1.200" in digest
+    assert "• dom 31 · Mercadito Ri $1.200 · supermercado" in digest
+    assert "Compra Viejo" not in digest
+
+
+def test_weekly_block_excludes_internal_payments():
     transactions = [
         _tx(
             tx_date="2026-05-26",
@@ -201,14 +267,13 @@ def test_build_daily_digest_last_7_days_excludes_internal_payments():
         ),
     ]
 
-    digest = build_daily_digest(transactions, today=date(2026, 5, 28))
+    digest = build_daily_digest(transactions, today=date(2026, 6, 1))
 
-    assert "📅 Período: 2026-05-21 a 2026-05-27" in digest
-    assert "• UYU: $1.200,00 en 1 movimiento" in digest
-    assert "2026-05-26 (UYU): $4.500,00" not in digest
+    assert "💸 Total $1.200 · 1 movimiento" in digest
+    assert "$4.500" not in digest
 
 
-def test_build_daily_digest_prefers_source_label_over_path():
+def test_build_daily_digest_hides_the_habitual_source():
     transactions = [
         _tx(
             tx_date="2026-05-27",
@@ -219,14 +284,223 @@ def test_build_daily_digest_prefers_source_label_over_path():
         ),
     ]
 
-    digest = build_daily_digest(
-        transactions,
-        today=date(2026, 5, 28),
-        source_path=None,
-        source_label="Itaú",
+    itau = build_daily_digest(transactions, today=date(2026, 5, 28), source_label="Itaú")
+    otra = build_daily_digest(
+        transactions, today=date(2026, 5, 28), source_label="Archivo normalizado"
     )
 
-    assert "🗂️ Fuente: Itaú" in digest
+    assert "🗂️ Fuente" not in itau
+    assert "🗂️ Fuente: Archivo normalizado" in otra
+
+
+def test_previous_week_range_returns_the_closed_monday_to_sunday():
+    assert previous_week_range(date(2026, 6, 1)) == (date(2026, 5, 25), date(2026, 5, 31))
+    assert previous_week_range(date(2026, 6, 4)) == (date(2026, 5, 25), date(2026, 5, 31))
+    assert is_weekly_report_day(date(2026, 6, 1))
+    assert not is_weekly_report_day(date(2026, 6, 2))
+
+
+def _shared_week() -> list[NormalizedTransaction]:
+    return [
+        _tx(
+            tx_date="2026-05-25",
+            description="COMPRA      DLO*PedidosY",
+            amount=-824.34,
+            tx_type="expense",
+            category="delivery",
+        ),
+        _tx(
+            tx_date="2026-05-27",
+            description="COMPRA MERCADITO RI",
+            amount=-1200.0,
+            tx_type="expense",
+            category="supermercado",
+        ),
+        _tx(
+            tx_date="2026-05-31",
+            description="COMPRA      DLO*PedidosY",
+            amount=-975.66,
+            tx_type="expense",
+            category="delivery",
+        ),
+        # Fuera de las categorias compartidas.
+        _tx(
+            tx_date="2026-05-27",
+            description="COMPRA ACSAAL138570",
+            amount=-42109.0,
+            tx_type="expense",
+            category="alquiler",
+        ),
+        # Fuera de la ventana.
+        _tx(
+            tx_date="2026-06-01",
+            description="COMPRA MERCADITO RI",
+            amount=-5000.0,
+            tx_type="expense",
+            category="supermercado",
+        ),
+    ]
+
+
+def test_build_weekly_shared_digest_splits_delivery_and_supermarket():
+    message = build_weekly_shared_digest(_shared_week(), today=date(2026, 6, 1))
+
+    assert message is not None
+    assert message.startswith("🧾 Gastos compartidos · 25 al 31 de mayo")
+    assert "🛒 Supermercado $1.200,00" in message
+    assert "• mié 27 · Mercadito Ri $1.200,00" in message
+    assert "🛵 Delivery $1.800,00" in message
+    assert "• lun 25 · PedidosYa $824,34" in message
+    assert "• dom 31 · PedidosYa $975,66" in message
+    assert "Total de la semana: $3.000,00" in message
+    assert "👉 Te toca la mitad: $1.500,00" in message
+    # Ni el alquiler ni el super de la semana siguiente entran en la cuenta.
+    assert "Alquiler" not in message
+    assert "$5.000,00" not in message
+
+
+def test_build_weekly_shared_digest_returns_none_without_shared_expenses():
+    transactions = [
+        _tx(
+            tx_date="2026-05-27",
+            description="COMPRA ACSAAL138570",
+            amount=-42109.0,
+            tx_type="expense",
+            category="alquiler",
+        )
+    ]
+
+    assert build_weekly_shared_digest(transactions, today=date(2026, 6, 1)) is None
+
+
+def test_build_weekly_shared_digest_warns_instead_of_staying_silent(monkeypatch):
+    monkeypatch.setattr(
+        "gastos_app.notifier.load_range_transactions",
+        lambda start, end: ([], ["Faltan datos de julio 2026."]),
+    )
+
+    today_only = [
+        _tx(
+            tx_date="2026-05-31",
+            description="COMPRA ACSAAL138570",
+            amount=-42109.0,
+            tx_type="expense",
+            category="alquiler",
+        )
+    ]
+
+    messages = dict(build_notification_messages(today_only, today=date(2026, 6, 1)))
+
+    # Una semana sin datos no puede leerse como una semana sin gastos: sobre ese
+    # cero se decide cuanto cobrar.
+    assert "Sin gastos compartidos registrados." in messages["shared"]
+    assert "⚠️ Faltan datos de julio 2026." in messages["shared"]
+    assert "⚠️ Faltan datos de julio 2026." in messages["daily"]
+
+
+def test_build_weekly_shared_digest_honours_a_custom_split(monkeypatch):
+    monkeypatch.setenv("GASTOS_SHARED_SPLIT", "40")
+
+    message = build_weekly_shared_digest(_shared_week(), today=date(2026, 6, 1))
+
+    assert "👉 Te toca el 40%: $1.200,00" in message
+
+
+def test_resolve_shared_split_ignores_nonsense(monkeypatch):
+    monkeypatch.setenv("GASTOS_SHARED_SPLIT", "no-es-un-numero")
+    assert resolve_shared_split() == 0.5
+
+    monkeypatch.setenv("GASTOS_SHARED_SPLIT", "-3")
+    assert resolve_shared_split() == 0.5
+
+    monkeypatch.setenv("GASTOS_SHARED_SPLIT", "0,25")
+    assert resolve_shared_split() == 0.25
+
+
+def test_build_notification_messages_only_adds_the_shared_one_on_monday(monkeypatch):
+    week = _shared_week()
+    monkeypatch.setattr(
+        "gastos_app.notifier.load_range_transactions", lambda start, end: (week, [])
+    )
+
+    # El 1 de junio de 2026 cae lunes y ademas es dia 1, asi que tambien
+    # dispara el informe quincenal: se apaga para aislar lo que mide este test.
+    tuesday = build_notification_messages(week, today=date(2026, 6, 2), include_fortnight=False)
+    monday = build_notification_messages(week, today=date(2026, 6, 1), include_fortnight=False)
+
+    assert [kind for kind, _ in tuesday] == ["daily"]
+    assert [kind for kind, _ in monday] == ["daily", "shared"]
+    assert "Gastos compartidos" in dict(monday)["shared"]
+
+
+def test_build_notification_messages_can_skip_the_shared_message(monkeypatch):
+    week = _shared_week()
+    monkeypatch.setattr(
+        "gastos_app.notifier.load_range_transactions", lambda start, end: (week, [])
+    )
+
+    messages = build_notification_messages(
+        week, today=date(2026, 6, 1), include_shared=False, include_fortnight=False
+    )
+
+    assert [kind for kind, _ in messages] == ["daily"]
+    assert "SEMANA" in dict(messages)["daily"]
+
+
+def test_load_range_transactions_merges_a_week_that_crosses_months(tmp_path, monkeypatch):
+    def _snapshot(day: str, movements: list[dict]) -> None:
+        (tmp_path / f"data-{day}.json").write_text(
+            json.dumps(
+                {
+                    "itaulink_msg": {
+                        "data": {"movimientosMesActual": {"movimientos": movements}}
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+
+    def _movement(day: int, month: int, amount: float, description: str) -> dict:
+        return {
+            "tipo": "D",
+            "descripcion": description,
+            "importe": amount,
+            "fecha": {"year": 2026, "monthOfYear": month, "dayOfMonth": day},
+        }
+
+    # El snapshot de julio es el unico que tiene los movimientos de julio: el de
+    # agosto arranca de cero porque Itau solo devuelve el mes en curso.
+    _snapshot("2026-07-31", [_movement(30, 7, 500.0, "COMPRA MERCADITO RI")])
+    _snapshot("2026-08-04", [_movement(2, 8, 700.0, "COMPRA MERCADITO RI")])
+    monkeypatch.setattr("gastos_app.notifier.NOTIFIER_DATA_PATH", tmp_path / "data.json")
+
+    transactions, notes = load_range_transactions(date(2026, 7, 27), date(2026, 8, 2))
+
+    assert sorted(transaction.date for transaction in transactions) == ["2026-07-30", "2026-08-02"]
+    assert notes == []
+
+
+def test_load_range_transactions_warns_about_missing_months(tmp_path, monkeypatch):
+    (tmp_path / "data-2026-08-04.json").write_text(
+        json.dumps({"itaulink_msg": {"data": {"movimientosMesActual": {"movimientos": []}}}}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr("gastos_app.notifier.NOTIFIER_DATA_PATH", tmp_path / "data.json")
+
+    _, notes = load_range_transactions(date(2026, 7, 27), date(2026, 8, 2))
+
+    assert notes == ["Faltan datos de julio 2026: el total de la semana puede quedar corto."]
+
+
+def test_prettify_description_strips_bank_noise():
+    assert _prettify_description("COMPRA      DLO*PedidosY") == "PedidosYa"
+    assert _prettify_description("COMPRA MERCADITO RI") == "Mercadito Ri"
+    assert _prettify_description("DEB. CAMBIOSTOLD33073097") == "Cambiostold"
+    assert _prettify_description("COMPRA DLO*UBER*RIDES") == "Uber"
+    # Sin nada que limpiar queda igual.
+    assert _prettify_description("Traspaso A 1368010Ilink") == "Traspaso A 1368010Ilink"
+    # Si limpiar lo dejaria vacio, se conserva el original.
+    assert _prettify_description("COMPRA 123456") == "Compra 123456"
 
 
 def test_load_notification_transactions_defaults_to_itau_label(tmp_path, monkeypatch):

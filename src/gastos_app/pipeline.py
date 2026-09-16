@@ -9,7 +9,12 @@ from gastos_app.classification import categorize_transactions
 from gastos_app.config import ANALYSIS_DIR, NORMALIZED_DIR, RAW_DIR, ensure_data_dirs
 from gastos_app.models import NormalizedTransaction, RawStatement
 from gastos_app.normalization import normalize_statement
-from gastos_app.parsers import BankUsdXlsParser, BankUyuXlsParser, CreditCardPdfParser
+from gastos_app.parsers import (
+    BankTextParser,
+    BankUsdXlsParser,
+    BankUyuXlsParser,
+    CreditCardPdfParser,
+)
 from gastos_app.storage import clear_raw_statements, save_raw_statement, save_transactions, write_json
 
 
@@ -18,6 +23,7 @@ class ImportInputs:
     uyu_xls: list[Path] = field(default_factory=list)
     usd_xls: list[Path] = field(default_factory=list)
     card_pdf: list[Path] = field(default_factory=list)
+    bank_text: list[Path] = field(default_factory=list)
 
 
 def available_parsers() -> dict[str, object]:
@@ -25,6 +31,7 @@ def available_parsers() -> dict[str, object]:
         "uyu_xls": BankUyuXlsParser(),
         "usd_xls": BankUsdXlsParser(),
         "card_pdf": CreditCardPdfParser(),
+        "bank_text": BankTextParser(),
     }
 
 
@@ -41,6 +48,8 @@ def infer_statement_kind(file_path: Path) -> Optional[str]:
     name = normalize_file_name(file_path.name)
     if suffix == ".pdf":
         return "card_pdf"
+    if suffix == ".txt":
+        return "bank_text"
     if suffix != ".xls":
         return None
     if any(token in name for token in ("cuenta_usd", "usd", "dolar", "3753950")):
@@ -56,7 +65,7 @@ def discover_statement_months(base_dir: Path) -> dict[str, dict[str, list[Path]]
 
     discovered: dict[str, dict[str, list[Path]]] = {}
     for month_dir in sorted(path for path in base_dir.iterdir() if path.is_dir()):
-        buckets = {"uyu_xls": [], "usd_xls": [], "card_pdf": []}
+        buckets = {"uyu_xls": [], "usd_xls": [], "card_pdf": [], "bank_text": []}
         for file_path in sorted(path for path in month_dir.iterdir() if path.is_file()):
             kind = infer_statement_kind(file_path)
             if kind:
@@ -72,7 +81,7 @@ def inputs_from_statements_dir(base_dir: Path, selected_months: Optional[list[st
     inputs = ImportInputs()
     for month in chosen_months:
         month_files = discovered.get(month, {})
-        for field_name in ("uyu_xls", "usd_xls", "card_pdf"):
+        for field_name in ("uyu_xls", "usd_xls", "card_pdf", "bank_text"):
             getattr(inputs, field_name).extend(month_files.get(field_name, []))
     return inputs
 

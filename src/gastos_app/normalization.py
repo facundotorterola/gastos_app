@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from gastos_app.classification import is_refund
 from gastos_app.models import NormalizedTransaction, RawStatement
 
 
@@ -19,7 +20,11 @@ def normalize_statement(statement: RawStatement) -> list[NormalizedTransaction]:
 
         category = "otros"
         transfer_group = None
-        if any(token in lowered for token in TRANSFER_KEYWORDS):
+        if is_refund(description):
+            # Devolucion de IVA o reverso de compra: entra como credito pero no
+            # es ingreso. La categoria la resuelve despues la clasificacion.
+            transfer_group = "refund"
+        elif any(token in lowered for token in TRANSFER_KEYWORDS):
             category = "transfer"
             transfer_group = "internal_transfer"
         elif any(token in lowered for token in CARD_PAYMENT_KEYWORDS):

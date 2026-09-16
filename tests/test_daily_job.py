@@ -37,12 +37,15 @@ def test_daily_job_runs_scrape_and_delivery(tmp_path, monkeypatch, capsys):
         lambda source, requested_date=None: ([], source, "Itaú"),
     )
     monkeypatch.setattr(
-        "gastos_app.daily_job.build_daily_digest",
-        lambda *args, **kwargs: "Resumen actualizado",
+        "gastos_app.daily_job.build_notification_messages",
+        lambda *args, **kwargs: [("daily", "Resumen actualizado")],
     )
     monkeypatch.setattr(
-        "gastos_app.daily_job.deliver_message",
-        lambda message, channels, timeout_seconds: [_FakeDeliveryResult(channel) for channel in channels],
+        "gastos_app.daily_job.deliver_notification_messages",
+        lambda messages, channels, timeout_seconds: (
+            [_FakeDeliveryResult(channel) for channel in channels],
+            [],
+        ),
     )
     monkeypatch.setattr(
         sys,
@@ -92,8 +95,8 @@ def test_daily_job_dry_run_validates_channel_config(tmp_path, monkeypatch, capsy
         lambda source, requested_date=None: ([], source, "Itaú"),
     )
     monkeypatch.setattr(
-        "gastos_app.daily_job.build_daily_digest",
-        lambda *args, **kwargs: "Resumen actualizado",
+        "gastos_app.daily_job.build_notification_messages",
+        lambda *args, **kwargs: [("daily", "Resumen actualizado")],
     )
     monkeypatch.setattr(
         sys,

@@ -6,12 +6,18 @@ import os
 from pathlib import Path
 from typing import Any
 from typing import Optional
+from urllib.parse import urlsplit
 
 from playwright.sync_api import Request
 from playwright.sync_api import Response
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from playwright.sync_api import sync_playwright
 
+from gastos_app.card_movements import (
+    extract_card_movements,
+    parse_card_payload,
+    parse_card_rows,
+)
 from gastos_app.config import ROOT_DIR
 from gastos_app.itau_api import DEFAULT_ENV_FILE, load_env_file
 from gastos_app.storage import write_json
@@ -28,6 +34,34 @@ DEFAULT_LOGIN_ATTEMPTS = 3
 # Despues del login exitoso Itau redirige de itau.com.uy a itaulink.com.uy; si la
 # URL no cambia de host el submit no salio, por mas que el click se haya hecho.
 LOGGED_IN_URL_HINT = "itaulink.com.uy"
+# Itau muestra a veces un modal promocional despues del login. Como no aparece
+# siempre, esperarlo en el flujo normal seria pagar un timeout en cada corrida:
+# lo tratamos como un estorbo que se cierra solo cuando aparece y tapa algo.
+# El `:visible` no es opcional: la home tiene cuatro `.modal-content` en el DOM
+# (datos personales, perfil inversor, estado de cuenta y el promocional) y casi
+# todos estan ocultos. Sin filtrar, el locator agarra el primero, que nunca es el
+# que esta tapando, y el modal real pasa desapercibido.
+PROMO_MODAL_SELECTOR = ".modal-content:visible"
+# Lo que realmente bloquea el click es el backdrop a pantalla completa, y con
+# data-backdrop="static" no se cierra clickeandolo. Puede quedar colgado sin su
+# modal si el cierre salio a medias, asi que tambien cuenta como estorbo.
+PROMO_MODAL_BACKDROP_SELECTOR = ".modal-backdrop:visible"
+# El onclick vive en el span, no en el button que lo contiene:
+#   <button class="close" data-dismiss="modal"><span onclick="closeModal...()">X</span></button>
+# Clickear el button puede no disparar nada, asi que va primero el span.
+# Ojo: no agregar un `[data-dismiss=modal]` generico. En este modal tambien lo tiene
+# el link "No volver a mostrar", que llama a noVolverAMostrarBannerTracking() y
+# desactiva el banner en la cuenta para siempre.
+PROMO_MODAL_CLOSE_SELECTORS = (
+    ".modal-content:visible button.close:visible span:visible",
+    ".modal-content:visible .close:visible",
+)
+# Cerrar el modal no puede comerse el presupuesto de la accion que estaba tapando.
+DEFAULT_MODAL_CLOSE_TIMEOUT_MS = 5000
+# Bootstrap saca el modal con un fade, asi que recien despues de la animacion se
+# puede saber si el click sirvio.
+MODAL_CLOSE_POLL_MS = 300
+MODAL_CLOSE_POLLS = 5
 # Trackers de la home de Itau que no aportan nada al scraping y pueden demorar
 # el domcontentloaded mas alla del timeout; los cortamos antes de que salgan.
 BLOCKED_HOSTS = (
@@ -102,6 +136,12 @@ def _parse_args() -> argparse.Namespace:
         help="Cantidad de clicks a reintentar sobre a#linkMesActual hasta capturar el JSON.",
     )
     parser.add_argument(
+        "--card",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Lee tambien los movimientos de la tarjeta de credito. Usa --no-card para saltearlo.",
+    )
+    parser.add_argument(
         "--login-attempts",
         type=int,
         default=DEFAULT_LOGIN_ATTEMPTS,
@@ -111,6 +151,71 @@ def _parse_args() -> argparse.Namespace:
 
 
 BLOCKED_PATHS = ("/ccm/collect", "/rmkt/collect", "/pagead/viewthroughconversion")
+
+# La home de itaulink. Los pasos de la tarjeta arrancan desde ahi: cuando se
+# capturaron los movimientos de la cuenta el navegador quedo dentro del estado de
+# cuenta, donde `#tarjetasCredito` no existe. Se vuelve por URL y no buscando un
+# boton de inicio porque es deterministico y la sesion ya esta en las cookies.
+HOME_PATH = "/trx/"
+
+# Ruta hasta la pantalla de la tarjeta, ya desde la home.
+CREDIT_CARD_STEPS = (
+    ("#tarjetasCredito", "tarjetas de credito"),
+    ("#verMasTarjetaCredito", "ver mas de la tarjeta"),
+)
+
+# Y desde ahi, la parte que no es obvia. El link que pide los movimientos existe
+# en el HTML pero llega inerte: sin `onclick` ni `data-action`. Los recibe cuando
+# el panel "ver todas" se recarga por AJAX, y ese panel se abre con este div.
+CREDIT_CARD_MORE_PANEL_SELECTOR = "#headingOne"
+
+# El link ya inicializado. Nunca es visible, asi que un click de Playwright falla
+# por mas que el elemento este listo: se dispara por JS, que ignora visibilidad.
+CREDIT_CARD_MOVEMENTS_LINK_ID = "movimientosActuales"
+
+# Trozo de la URL del endpoint que devuelve los movimientos.
+CREDIT_CARD_ENDPOINT_HINT = "movimientos_actuales"
+
+CREDIT_CARD_TABLE_SELECTOR = "#tbl_movimientos_actuales"
+
+# Cuanto esperar a que el panel inyecte el `data-action` en el link.
+CREDIT_CARD_ACTION_POLL_MS = 1000
+CREDIT_CARD_ACTION_POLLS = 20
+
+# Lee el `data-action` que el AJAX del panel deja en el link. Mientras sea `null`
+# el link todavia no sirve para nada.
+CREDIT_CARD_ACTION_SCRIPT = """
+(id) => {
+  const el = document.getElementById(id);
+  return el ? el.getAttribute('data-action') : null;
+}
+"""
+
+CREDIT_CARD_CLICK_SCRIPT = """
+(id) => {
+  const el = document.getElementById(id);
+  if (!el) return false;
+  el.click();
+  return true;
+}
+"""
+
+# La tabla se llena por JS despues de que aparece el contenedor, asi que hay que
+# esperar a que tenga filas y no solo a que exista.
+CREDIT_CARD_ROWS_POLL_MS = 500
+CREDIT_CARD_ROWS_POLLS = 20
+
+# Lee la tabla completa, encabezados incluidos, sin interpretar nada: la
+# interpretacion vive en `card_movements` y se testea sin navegador.
+CREDIT_CARD_TABLE_SCRIPT = """
+(selector) => {
+  const table = document.querySelector(selector);
+  if (!table) return null;
+  return [...table.querySelectorAll('tr')].map(
+    (tr) => [...tr.querySelectorAll('th,td')].map((cell) => (cell.innerText || '').trim())
+  );
+}
+"""
 
 
 def _block_trackers(route: Any) -> None:
@@ -154,6 +259,98 @@ def _save_payload(payload: Any, output_dir: Path) -> Path:
     return output_path
 
 
+def _is_visible(page: Any, selector: str) -> bool:
+    """`is_visible` sin espera: un chequeo caro aca se paga en cada corrida."""
+    try:
+        return bool(page.locator(selector).first.is_visible())
+    except Exception:  # noqa: BLE001 - un selector roto no puede tumbar el scraping
+        return False
+
+
+def _modal_is_blocking(page: Any) -> bool:
+    return _is_visible(page, PROMO_MODAL_SELECTOR) or _is_visible(page, PROMO_MODAL_BACKDROP_SELECTOR)
+
+
+def _wait_until_modal_is_gone(page: Any) -> bool:
+    """True si el modal se fue. Espera el fade antes de dar el click por fallido."""
+    for _ in range(MODAL_CLOSE_POLLS):
+        if not _modal_is_blocking(page):
+            return True
+        page.wait_for_timeout(MODAL_CLOSE_POLL_MS)
+    return not _modal_is_blocking(page)
+
+
+def _close_promo_modal(page: Any, *, timeout_ms: int = DEFAULT_MODAL_CLOSE_TIMEOUT_MS) -> bool:
+    """Cierra el modal promocional si esta tapando. Devuelve True si cerro algo.
+
+    Verifica despues de cada click en vez de confiar en que salio: el caso comun no
+    es que el click falle, es que se haga sobre el elemento equivocado y no dispare
+    nada.
+    """
+    if not _modal_is_blocking(page):
+        return False
+
+    for selector in PROMO_MODAL_CLOSE_SELECTORS:
+        if not _is_visible(page, selector):
+            continue
+        try:
+            page.locator(selector).first.click(timeout=timeout_ms)
+        except Exception:  # noqa: BLE001 - probamos el siguiente candidato
+            continue
+        if not _wait_until_modal_is_gone(page):
+            continue
+        print(f"Modal promocional cerrado con {selector}.")
+        return True
+
+    # Si el markup del boton cambio, Escape suele alcanzar igual.
+    try:
+        page.keyboard.press("Escape")
+    except Exception:  # noqa: BLE001
+        pass
+    if _wait_until_modal_is_gone(page):
+        print("Modal promocional cerrado con Escape.")
+        return True
+
+    print("Detecte el modal promocional pero no pude cerrarlo.")
+    return False
+
+
+def _register_promo_modal_handler(page: Any) -> bool:
+    """Deja que Playwright cierre el modal justo antes de la accion que estaria tapando.
+
+    Es mejor que chequear el modal a mano en cada paso: el handler corre solo cuando
+    el modal esta visible, asi que el flujo normal no paga ninguna espera extra.
+    """
+
+    def _handle(*_args: Any) -> None:
+        _close_promo_modal(page)
+
+    try:
+        page.add_locator_handler(
+            page.locator(PROMO_MODAL_SELECTOR).first,
+            _handle,
+            # Sin esto Playwright exige que el modal desaparezca y levanta si quedo
+            # colgado; preferimos seguir y que el reintento de la accion decida.
+            no_wait_after=True,
+        )
+    except Exception as error:  # noqa: BLE001 - seguimos con el fallback manual
+        print(f"No pude registrar el handler del modal promocional: {error}")
+        return False
+    return True
+
+
+def _click_once(page: Any, selector: str, *, wait_ms: int, settle_ms: int) -> None:
+    page.locator(selector).wait_for(state="visible", timeout=wait_ms)
+    if settle_ms > 0:
+        page.wait_for_timeout(settle_ms)
+    # Chequear antes de clickear no cuesta nada: `:visible` no espera, asi que sin
+    # modal son milisegundos. Y evita el caso caro, que es descubrirlo recien cuando
+    # el click ya quemo todo el timeout contra el backdrop. Va despues del settle
+    # para darle al modal tiempo de aparecer.
+    _close_promo_modal(page)
+    page.locator(selector).click()
+
+
 def _click_when_visible(
     page: Any,
     selector: str,
@@ -164,15 +361,187 @@ def _click_when_visible(
     settle_ms: int = 0,
 ) -> bool:
     try:
-        page.locator(selector).wait_for(state="visible", timeout=wait_ms)
-        if settle_ms > 0:
-            page.wait_for_timeout(settle_ms)
-        page.locator(selector).click()
-        print(success_message)
-        return True
+        _click_once(page, selector, wait_ms=wait_ms, settle_ms=settle_ms)
     except PlaywrightTimeoutError:
-        print(failure_message)
+        # Red de seguridad del handler: el modal puede haber aparecido despues del
+        # chequeo, o con un markup que no reconocimos. Solo reintentamos si habia
+        # algo tapando, para no duplicar la espera cuando el problema es otro.
+        if not _close_promo_modal(page):
+            print(failure_message)
+            return False
+        try:
+            _click_once(page, selector, wait_ms=wait_ms, settle_ms=settle_ms)
+        except PlaywrightTimeoutError:
+            print(failure_message)
+            return False
+
+    print(success_message)
+    return True
+
+
+def _go_home(page: Any, *, wait_ms: int) -> bool:
+    """Vuelve a la home de itaulink conservando la sesion."""
+    split = urlsplit(page.url)
+    if not split.netloc:
+        print(f"No pude deducir la home desde {page.url!r}.")
         return False
+
+    home_url = f"{split.scheme}://{split.netloc}{HOME_PATH}"
+    try:
+        page.goto(home_url, wait_until="domcontentloaded", timeout=wait_ms)
+    except PlaywrightTimeoutError:
+        print(f"No pude volver a {home_url} dentro del tiempo de espera.")
+        return False
+
+    print(f"De vuelta en la home: {page.url}")
+    # Volver a la home puede traer de nuevo el modal promocional.
+    _close_promo_modal(page)
+    return True
+
+
+def _read_credit_card_rows(page: Any, *, wait_ms: int) -> Optional[list[list[str]]]:
+    """Filas crudas de `#tbl_movimientos_actuales`, o `None` si no cargo."""
+    try:
+        page.locator(CREDIT_CARD_TABLE_SELECTOR).first.wait_for(state="visible", timeout=wait_ms)
+    except PlaywrightTimeoutError:
+        print(f"No aparecio {CREDIT_CARD_TABLE_SELECTOR} dentro del tiempo de espera.")
+        return None
+
+    # Con la tabla visible pero vacia el parseo devolveria cero movimientos y
+    # pareceria que no hubo consumos, que es peor que avisar que no cargo.
+    for _ in range(CREDIT_CARD_ROWS_POLLS):
+        rows = page.evaluate(CREDIT_CARD_TABLE_SCRIPT, CREDIT_CARD_TABLE_SELECTOR)
+        if rows and any(any(cell for cell in row) for row in rows):
+            return rows
+        page.wait_for_timeout(CREDIT_CARD_ROWS_POLL_MS)
+
+    print(f"{CREDIT_CARD_TABLE_SELECTOR} quedo sin filas; no hay movimientos que leer.")
+    return None
+
+
+def _wait_for_movements_action(page: Any) -> Optional[str]:
+    """Espera a que el panel "ver todas" inyecte el `data-action` en el link."""
+    for _ in range(CREDIT_CARD_ACTION_POLLS):
+        try:
+            action = page.evaluate(CREDIT_CARD_ACTION_SCRIPT, CREDIT_CARD_MOVEMENTS_LINK_ID)
+        except Exception:  # noqa: BLE001 - la pagina puede estar recargandose
+            action = None
+        if action:
+            return str(action)
+        page.wait_for_timeout(CREDIT_CARD_ACTION_POLL_MS)
+    return None
+
+
+def scrape_credit_card(page: Any, *, wait_ms: int, settle_ms: int) -> Optional[dict[str, Any]]:
+    """Navega hasta los movimientos de la tarjeta y devuelve el payload.
+
+    Se queda con el JSON del endpoint en vez de la tabla del modal: trae la fecha
+    desarmada, la moneda y las cuotas en campos propios, y no depende del HTML.
+    La tabla queda como respaldo por si el JSON no aparece.
+
+    Devuelve `None` ante cualquier paso que falle. El llamador tiene que seguir
+    igual: los movimientos de la cuenta ya estan capturados y perderlos por un
+    problema en la tarjeta seria cambiar un hueco por otro mas grande.
+    """
+    captured: dict[str, Any] = {"payload": None}
+
+    def _capture(response: Response) -> None:
+        if CREDIT_CARD_ENDPOINT_HINT not in response.url:
+            return
+        try:
+            payload = response.json()
+        except Exception:  # noqa: BLE001 - la respuesta puede no ser JSON
+            return
+        if extract_card_movements(payload):
+            captured["payload"] = payload
+            print(f"JSON de movimientos de tarjeta detectado en {response.url}")
+
+    page.on("response", _capture)
+    try:
+        if not _go_home(page, wait_ms=wait_ms):
+            return None
+
+        for selector, label in CREDIT_CARD_STEPS:
+            clicked = _click_when_visible(
+                page,
+                selector,
+                wait_ms=wait_ms,
+                settle_ms=settle_ms,
+                success_message=f"Click realizado en {selector} ({label}).",
+                failure_message=f"No aparecio {selector} ({label}) dentro del tiempo de espera.",
+            )
+            if not clicked:
+                return None
+
+        # Abrir "ver todas" no es opcional ni cosmetico: es lo que hace que el
+        # link de movimientos reciba su `data-action` y deje de ser inerte.
+        if not _click_when_visible(
+            page,
+            CREDIT_CARD_MORE_PANEL_SELECTOR,
+            wait_ms=wait_ms,
+            settle_ms=settle_ms,
+            success_message=f"Panel de funcionalidades abierto ({CREDIT_CARD_MORE_PANEL_SELECTOR}).",
+            failure_message=f"No aparecio {CREDIT_CARD_MORE_PANEL_SELECTOR} dentro del tiempo de espera.",
+        ):
+            return None
+
+        action = _wait_for_movements_action(page)
+        if action is None:
+            print(f"#{CREDIT_CARD_MOVEMENTS_LINK_ID} nunca recibio su data-action.")
+            return None
+        print(f"Endpoint de movimientos de tarjeta: {action}")
+
+        if not page.evaluate(CREDIT_CARD_CLICK_SCRIPT, CREDIT_CARD_MOVEMENTS_LINK_ID):
+            print(f"No encontre #{CREDIT_CARD_MOVEMENTS_LINK_ID} para disparar el pedido.")
+            return None
+
+        rows: Optional[list[list[str]]] = None
+        for _ in range(CREDIT_CARD_ROWS_POLLS):
+            if captured["payload"] is not None:
+                break
+            page.wait_for_timeout(CREDIT_CARD_ROWS_POLL_MS)
+        else:
+            # Sin JSON probamos la tabla, que para entonces ya deberia estar.
+            rows = _read_credit_card_rows(page, wait_ms=wait_ms)
+
+        if captured["payload"] is not None:
+            movements = parse_card_payload(captured["payload"])
+            print(f"Tarjeta: {len(movements)} movimientos leidos del JSON.")
+            return {
+                "source": "itau_tarjeta_movimientos_actuales",
+                "scraped_at": datetime.now().isoformat(timespec="seconds"),
+                "endpoint": action,
+                # El payload crudo queda guardado para rehacer el parseo sin
+                # volver a entrar al banco.
+                "payload": captured["payload"],
+                "movements": movements,
+            }
+
+        if rows:
+            movements = parse_card_rows(rows)
+            print(f"Tarjeta: {len(movements)} movimientos leidos de la tabla (sin JSON).")
+            return {
+                "source": "itau_tarjeta_movimientos_actuales",
+                "scraped_at": datetime.now().isoformat(timespec="seconds"),
+                "endpoint": action,
+                "table_selector": CREDIT_CARD_TABLE_SELECTOR,
+                "rows": rows,
+                "movements": movements,
+            }
+
+        print("No pude obtener los movimientos de la tarjeta ni por JSON ni por la tabla.")
+        return None
+    finally:
+        try:
+            page.remove_listener("response", _capture)
+        except Exception:  # noqa: BLE001 - no vale la pena que esto rompa nada
+            pass
+
+
+def _save_card_payload(payload: dict[str, Any], output_dir: Path) -> Path:
+    output_path = output_dir / f"tarjeta-{datetime.now().strftime('%Y-%m-%d')}.json"
+    write_json(output_path, payload)
+    return output_path
 
 
 def _is_logged_in_url(url: str) -> bool:
@@ -251,6 +620,7 @@ def run_scrape(
     settle_ms: int = DEFAULT_SETTLE_MS,
     mes_actual_attempts: int = DEFAULT_MES_ACTUAL_ATTEMPTS,
     login_attempts: int = DEFAULT_LOGIN_ATTEMPTS,
+    scrape_card: bool = True,
 ) -> Optional[Path]:
     captured: dict[str, Any] = {"payload": None, "url": None}
 
@@ -275,6 +645,9 @@ def run_scrape(
         page.on("request", _log_request)
         page.on("response", _log_response)
         page.on("response", _capture_movimientos_response)
+        # Se registra antes del goto para que cubra tambien el login: si el modal
+        # llega a aparecer ahi, el click en #vprocesar tampoco se pierde.
+        _register_promo_modal_handler(page)
         # Sin timeout explicito goto usa el default de 30s de Playwright e ignora
         # wait_ms, que es lo que respeta el resto de las esperas del scraper.
         page.goto(url, wait_until="domcontentloaded", timeout=wait_ms)
@@ -350,6 +723,21 @@ def run_scrape(
             saved_path = _save_payload(captured["payload"], output_dir)
             print(f"JSON guardado en {saved_path}")
             print(f"Endpoint detectado: {captured['url']}")
+
+            # La tarjeta va al final y nunca puede tumbar la corrida: el pago de
+            # tarjeta es casi un cuarto del gasto, pero el resumen diario tiene
+            # que salir igual si el sitio no colabora.
+            if scrape_card:
+                try:
+                    card_payload = scrape_credit_card(page, wait_ms=wait_ms, settle_ms=settle_ms)
+                except Exception as error:  # noqa: BLE001 - Playwright levanta de todo
+                    print(f"aviso: fallo el scraping de la tarjeta: {error}")
+                    card_payload = None
+                if card_payload is not None:
+                    print(f"Movimientos de tarjeta guardados en {_save_card_payload(card_payload, output_dir)}")
+                else:
+                    print("aviso: no pude leer los movimientos de la tarjeta; sigo con la cuenta.")
+
             print("Data guardada; cierro el navegador.")
             browser.close()
             return saved_path
@@ -390,6 +778,7 @@ def main() -> None:
         settle_ms=args.settle_ms,
         mes_actual_attempts=args.mes_actual_attempts,
         login_attempts=args.login_attempts,
+        scrape_card=args.card,
     )
 
 

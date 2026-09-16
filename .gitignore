@@ -21,9 +21,11 @@ htmlcov/
 data/analysis/
 data/normalized/
 data/raw/
+data/reports/
 data/statements/*/
 !data/statements/README.md
 src/notifier/data/data*.json
+src/notifier/data/tarjeta-*.json
 
 # Marcadores de la tarea programada diaria (ver run_daily.ps1)
 .last_success

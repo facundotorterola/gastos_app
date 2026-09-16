@@ -8,9 +8,15 @@ from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from gastos_app.scrapper import (
     DEFAULT_LOGIN_ATTEMPTS,
     DEFAULT_MES_ACTUAL_ATTEMPTS,
+    DEFAULT_MODAL_CLOSE_TIMEOUT_MS,
     DEFAULT_SETTLE_MS,
+    PROMO_MODAL_BACKDROP_SELECTOR,
+    PROMO_MODAL_CLOSE_SELECTORS,
+    PROMO_MODAL_SELECTOR,
     _click_when_visible,
+    _close_promo_modal,
     _login,
+    _register_promo_modal_handler,
     main,
 )
 
@@ -134,9 +140,13 @@ def test_click_when_visible_clicks_link_and_returns_true(capsys):
 
     output = capsys.readouterr().out
     assert clicked is True
+    # El chequeo del modal cae entre "el link es visible" y el click: es gratis
+    # cuando no hay modal y evita quemar el timeout del click contra el backdrop.
     assert events == [
         ("locator", "a#linkMesActual"),
         ("wait_for", "visible", 3000),
+        ("locator", PROMO_MODAL_SELECTOR),
+        ("locator", PROMO_MODAL_BACKDROP_SELECTOR),
         ("locator", "a#linkMesActual"),
         ("click",),
     ]
@@ -172,11 +182,14 @@ def test_click_when_visible_espera_settle_ms_entre_visible_y_click():
 
     assert clicked is True
     # La espera tiene que caer despues de que el link es visible y antes del click:
-    # es el intervalo en el que Itau bindea el handler que dispara el XHR.
+    # es el intervalo en el que Itau bindea el handler que dispara el XHR. El chequeo
+    # del modal va despues del settle, que es cuando el modal ya tuvo tiempo de salir.
     assert events == [
         ("locator", "a#linkMesActual"),
         ("wait_for", "visible", 3000),
         ("wait_for_timeout", 2500),
+        ("locator", PROMO_MODAL_SELECTOR),
+        ("locator", PROMO_MODAL_BACKDROP_SELECTOR),
         ("locator", "a#linkMesActual"),
         ("click",),
     ]
@@ -349,3 +362,261 @@ def test_login_reintenta_cuando_el_formulario_no_aparece(capsys):
     output = capsys.readouterr().out
     assert page.submits == 0
     assert "No aparecio el formulario de login en el intento 1/2" in output
+
+
+MODAL = PROMO_MODAL_SELECTOR
+BACKDROP = PROMO_MODAL_BACKDROP_SELECTOR
+CLOSE_SPAN, CLOSE_BUTTON = PROMO_MODAL_CLOSE_SELECTORS
+# Un cierre real se lleva el modal, el backdrop y los botones de cierre con el.
+WHOLE_MODAL = {MODAL, BACKDROP, CLOSE_SPAN, CLOSE_BUTTON}
+
+
+class _FakeModalLocator:
+    def __init__(self, page: "_FakeModalPage", selector: str):
+        self.page = page
+        self.selector = selector
+
+    @property
+    def first(self) -> "_FakeModalLocator":
+        return self
+
+    def is_visible(self) -> bool:
+        return self.selector in self.page.visible
+
+    def click(self, **kwargs) -> None:
+        self.page.events.append(("click", self.selector, kwargs))
+        if self.selector in self.page.unclickable:
+            raise PlaywrightTimeoutError(f"no pude clickear {self.selector}")
+        self.page.visible -= self.page.closes.get(self.selector, set())
+
+
+class _FakeModalPage:
+    """Pagina con un modal promocional encima.
+
+    `visible` son los selectores presentes; `closes` dice que se oculta al clickear
+    cada uno. La distincion importa: el caso real no es que el click falle, es que se
+    haga sobre el elemento equivocado y no dispare nada.
+    """
+
+    def __init__(
+        self,
+        *,
+        visible,
+        closes=None,
+        unclickable=None,
+        escape_closes: bool = False,
+    ):
+        self.visible = set(visible)
+        self.closes = closes or {}
+        self.unclickable = unclickable or set()
+        self.escape_closes = escape_closes
+        self.events: list[tuple] = []
+        self.handlers: list[tuple] = []
+        self.keyboard = self
+
+    def locator(self, selector: str) -> _FakeModalLocator:
+        return _FakeModalLocator(self, selector)
+
+    def press(self, key: str) -> None:
+        self.events.append(("press", key))
+        if key == "Escape" and self.escape_closes:
+            self.visible -= WHOLE_MODAL
+
+    def wait_for_timeout(self, ms: int) -> None:
+        self.events.append(("wait_for_timeout", ms))
+
+    def add_locator_handler(self, locator, handler, **kwargs) -> None:
+        self.handlers.append((locator.selector, handler, kwargs))
+
+
+def test_los_selectores_del_modal_filtran_por_visible():
+    # La home de Itau tiene cuatro .modal-content y casi todos ocultos: sin `:visible`
+    # el locator agarra uno oculto, da is_visible()==False y el modal real pasa
+    # desapercibido. Fue exactamente la falla que dejo colgado el scraping.
+    assert ":visible" in PROMO_MODAL_SELECTOR
+    assert ":visible" in PROMO_MODAL_BACKDROP_SELECTOR
+    for selector in PROMO_MODAL_CLOSE_SELECTORS:
+        assert ":visible" in selector
+
+    # "No volver a mostrar" tambien es un [data-dismiss=modal] y desactiva el banner
+    # en la cuenta para siempre: no puede entrar por un selector generico.
+    for selector in PROMO_MODAL_CLOSE_SELECTORS:
+        assert "data-dismiss" not in selector
+
+
+def test_close_promo_modal_clickea_el_span_del_boton(capsys):
+    page = _FakeModalPage(visible=WHOLE_MODAL, closes={CLOSE_SPAN: WHOLE_MODAL})
+
+    assert _close_promo_modal(page) is True
+    # Gana el span: el onclick de Itau esta ahi, no en el button que lo contiene.
+    assert [event for event in page.events if event[0] == "click"] == [
+        ("click", CLOSE_SPAN, {"timeout": DEFAULT_MODAL_CLOSE_TIMEOUT_MS})
+    ]
+    assert "Modal promocional cerrado con" in capsys.readouterr().out
+
+
+def test_close_promo_modal_no_hace_nada_sin_modal():
+    page = _FakeModalPage(visible=set())
+
+    assert _close_promo_modal(page) is False
+    # Sin modal no puede haber ni un click ni un Escape ni una espera: el flujo
+    # normal no paga nada por este chequeo.
+    assert page.events == []
+
+
+def test_close_promo_modal_sigue_probando_si_el_click_no_cerro_nada():
+    # El span se clickea sin error pero no cierra: hay que seguir, no dar por hecho
+    # que salio.
+    page = _FakeModalPage(visible=WHOLE_MODAL, closes={CLOSE_BUTTON: WHOLE_MODAL})
+
+    assert _close_promo_modal(page) is True
+    assert [event[1] for event in page.events if event[0] == "click"] == [
+        CLOSE_SPAN,
+        CLOSE_BUTTON,
+    ]
+
+
+def test_close_promo_modal_prueba_el_siguiente_selector_si_el_click_falla():
+    page = _FakeModalPage(
+        visible=WHOLE_MODAL,
+        closes={CLOSE_BUTTON: WHOLE_MODAL},
+        unclickable={CLOSE_SPAN},
+    )
+
+    assert _close_promo_modal(page) is True
+    assert [event[1] for event in page.events if event[0] == "click"] == [
+        CLOSE_SPAN,
+        CLOSE_BUTTON,
+    ]
+
+
+def test_close_promo_modal_detecta_el_backdrop_colgado_sin_modal(capsys):
+    # El backdrop es lo que realmente bloquea el click y puede quedar solo.
+    page = _FakeModalPage(visible={BACKDROP}, escape_closes=True)
+
+    assert _close_promo_modal(page) is True
+    assert ("press", "Escape") in page.events
+    assert "Modal promocional cerrado con Escape" in capsys.readouterr().out
+
+
+def test_close_promo_modal_cae_en_escape_cuando_no_reconoce_el_boton(capsys):
+    page = _FakeModalPage(visible={MODAL, BACKDROP}, escape_closes=True)
+
+    assert _close_promo_modal(page) is True
+    assert ("press", "Escape") in page.events
+    assert "Modal promocional cerrado con Escape" in capsys.readouterr().out
+
+
+def test_close_promo_modal_avisa_cuando_no_puede_cerrarlo(capsys):
+    page = _FakeModalPage(visible={MODAL, BACKDROP}, escape_closes=False)
+
+    assert _close_promo_modal(page) is False
+    assert "Detecte el modal promocional pero no pude cerrarlo" in capsys.readouterr().out
+
+
+def test_register_promo_modal_handler_deja_que_playwright_lo_cierre():
+    page = _FakeModalPage(visible=WHOLE_MODAL, closes={CLOSE_SPAN: WHOLE_MODAL})
+
+    assert _register_promo_modal_handler(page) is True
+
+    selector, handler, kwargs = page.handlers[0]
+    assert selector == PROMO_MODAL_SELECTOR
+    assert kwargs == {"no_wait_after": True}
+
+    # Playwright llama al handler pasandole el locator; tiene que cerrar el modal.
+    handler(page.locator(PROMO_MODAL_SELECTOR))
+    assert not page.visible & WHOLE_MODAL
+
+
+def test_register_promo_modal_handler_sigue_sin_soporte_de_playwright(capsys):
+    class _SinSoporte(_FakeModalPage):
+        def add_locator_handler(self, locator, handler, **kwargs):
+            raise NotImplementedError("version vieja de playwright")
+
+    assert _register_promo_modal_handler(_SinSoporte(visible=set())) is False
+    assert "No pude registrar el handler del modal promocional" in capsys.readouterr().out
+
+
+class _FakeBlockedLocator(_FakeModalLocator):
+    def wait_for(self, *, state: str, timeout: int) -> None:
+        self.page.events.append(("wait_for", self.selector, state, timeout))
+
+    def click(self, **kwargs) -> None:
+        if self.selector == "#cajasDeAhorro":
+            self.page.target_clicks += 1
+            # Reproduce la falla real: el link es visible pero el backdrop se come
+            # el click hasta que el modal se cierra.
+            if BACKDROP in self.page.visible:
+                raise PlaywrightTimeoutError("el backdrop intercepta el click")
+        super().click(**kwargs)
+
+
+class _FakeBlockedPage(_FakeModalPage):
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.target_clicks = 0
+
+    def locator(self, selector: str) -> _FakeBlockedLocator:
+        return _FakeBlockedLocator(self, selector)
+
+
+def test_click_when_visible_cierra_el_modal_antes_de_clickear(capsys):
+    page = _FakeBlockedPage(visible=WHOLE_MODAL, closes={CLOSE_SPAN: WHOLE_MODAL})
+
+    clicked = _click_when_visible(
+        page,
+        "#cajasDeAhorro",
+        wait_ms=3000,
+        success_message="Click OK",
+        failure_message="Click fail",
+    )
+
+    assert clicked is True
+    # Un solo click al objetivo: el modal se cerro antes, no despues de fallar.
+    assert page.target_clicks == 1
+    output = capsys.readouterr().out
+    assert "Modal promocional cerrado" in output
+    assert "Click OK" in output
+    assert "Click fail" not in output
+
+
+def test_click_when_visible_reintenta_si_el_modal_aparece_tarde(capsys):
+    # El modal sale despues del chequeo, asi que el primer click se lo come el
+    # backdrop; recien ahi lo cerramos y reintentamos.
+    page = _FakeBlockedPage(visible=set(), closes={CLOSE_SPAN: WHOLE_MODAL})
+    original = page.locator
+
+    def _locator(selector: str):
+        if selector == PROMO_MODAL_SELECTOR and not page.events:
+            page.visible |= WHOLE_MODAL
+        return original(selector)
+
+    page.locator = _locator
+    page.visible = set(WHOLE_MODAL)
+
+    clicked = _click_when_visible(
+        page,
+        "#cajasDeAhorro",
+        wait_ms=3000,
+        success_message="Click OK",
+        failure_message="Click fail",
+    )
+
+    assert clicked is True
+    assert "Click OK" in capsys.readouterr().out
+
+
+def test_click_when_visible_no_reintenta_si_no_puede_cerrar_el_modal(capsys):
+    # El modal esta pero no se puede cerrar: no tiene sentido duplicar la espera.
+    page = _FakeBlockedPage(visible={MODAL, BACKDROP}, escape_closes=False)
+
+    clicked = _click_when_visible(
+        page,
+        "#cajasDeAhorro",
+        wait_ms=3000,
+        success_message="Click OK",
+        failure_message="Click fail",
+    )
+
+    assert clicked is False
+    assert "Click fail" in capsys.readouterr().out

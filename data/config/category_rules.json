@@ -28,7 +28,6 @@
     "compra 757 movil cp": "transporte",
     "merpago*walter": "belleza",
     "sunfer": "ropa",
-    "traspaso de 3083748ilink": "psicologo",
     "compra 2144 movil (": "transporte",
     "compra barbot brew": "salidas_a_comer",
     "compra la choperia": "salidas_a_comer",
@@ -72,6 +71,33 @@
     "entrenate d.a.": "suscripciones",
     "deb. varios visa-ilink": "card_payment"
   },
+  "transactions": {
+    "a266c70dc44162fc": "alquiler"
+  },
+  "accounts": {
+    "a:8545113": "mascotas",
+    "a:1368010": "psicologo",
+    "de:3083748": "ingreso",
+    "de:2993577": "ingreso",
+    "3753950": "transfer",
+    "3753969": "transfer"
+  },
+  "amounts": {
+    "3116.00": "servicios_profesionales",
+    "1800.00": "hogar"
+  },
+  "patterns": {
+    "deb. cambioscomi": "comisiones_bancarias",
+    "compra stx mov": "transporte",
+    "compra movil cp": "transporte",
+    "compra movil": "transporte",
+    "compra (cpatu": "supermercado",
+    "rifa de toque y toqu": "ocio",
+    "farmacia san roque": "salud",
+    "compra negro el": "supermercado",
+    "merit san telmo": "viajes",
+    "entrenate d.a": "suscripciones"
+  },
   "contains": {
     "supermercado": [
       "mercadito",
@@ -83,7 +109,10 @@
       "la huerta",
       "mercantino",
       "el trebol",
-      "verde vida"
+      "verde vida",
+      "mercado tiki",
+      "mini almacen",
+      "puesto "
     ],
     "salidas_a_comer": [
       "burger king",
@@ -95,6 +124,14 @@
       "rest ",
       "restaurant",
       "feliciano",
+      "beerbros",
+      "patria be",
+      "dulce sofia",
+      "byluli",
+      "croissant",
+      "molienda",
+      "croabas",
+      "la espiga",
       "masa",
       "olivo"
     ],
@@ -105,6 +142,7 @@
       "lokotas"
     ],
     "transporte": [
+      "taxi",
       "ubr",
       "uber",
       "stm"
@@ -121,7 +159,9 @@
       "acsa"
     ],
     "transferencias_bancarias": [
-      "cambiosst"
+      "cambiosst",
+      "cambiosrech",
+      "traspaso a"
     ],
     "ahorros_inversiones": [
       "plazo fijo",
@@ -136,10 +176,13 @@
     "regalos": [
       "gift",
       "regalo",
-      "floreria"
+      "floreria",
+      "austera",
+      "mosca hnos"
     ],
     "viajes": [
       "hotel",
+      "despegar",
       "pasaje",
       "turil",
       "buque bus",
@@ -156,6 +199,9 @@
       "futbol",
       "salida",
       "padel",
+      "redtickets",
+      "tickant",
+      "lumepic",
       "recrea"
     ],
     "ropa": [
@@ -166,6 +212,8 @@
       "pimenton",
       "daniel cassin",
       "lolita",
+      "lenceria",
+      "sisi",
       "ropa",
       "sho"
     ],
@@ -181,13 +229,11 @@
     ],
     "comisiones_bancarias": [
       "comision",
+      "cambioscom",
       "cambioscomi"
     ],
     "servicios_profesionales": [
       "contador",
-      "psicologa",
-      "psicólogo",
-      "psicologo",
       "abogado",
       "estudio"
     ],
@@ -203,17 +249,26 @@
       "antel",
       "ute",
       "riogas",
-      "todolandia"
+      "todolandia",
+      "ferretotal",
+      "ferreteria",
+      "mapfre"
     ],
     "salud": [
-      "mapfre",
       "entrenate",
-      "punto vet",
-      "vet"
+      "farmashop",
+      "farmacia",
+      "san roque"
     ],
     "mascotas": [
       "punto vet",
-      "mundocanino"
+      "puntovet",
+      "mundocanino",
+      "veterinaria",
+      "vet",
+      "mascota",
+      "petshop",
+      "pet shop"
     ],
     "impuestos": [
       "bps",
@@ -230,7 +285,8 @@
       "openai",
       "chatgpt",
       "google one",
-      "playstation",
+      "hbomax",
+      "hbo max",
       "preply"
     ],
     "transfer": [
@@ -239,6 +295,7 @@
     ],
     "card_payment": [
       "visa-ilink",
+      "recibo de pago",
       "pagos",
       "pago tarjeta",
       "tarjeta"

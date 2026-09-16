@@ -7,7 +7,12 @@ import pandas as pd
 import streamlit as st
 
 from gastos_app.analysis import build_report
-from gastos_app.classification import canonicalize_description, learn_category
+from gastos_app.classification import (
+    canonicalize_description,
+    is_never_learned,
+    learn_category,
+    learn_transaction_category,
+)
 from gastos_app.config import ANALYSIS_DIR, KNOWN_CATEGORIES, NORMALIZED_DIR, STATEMENTS_DIR
 from gastos_app.models import NormalizedTransaction
 from gastos_app.pipeline import ImportInputs, discover_statement_months, inputs_from_statements_dir, run_import
@@ -239,9 +244,18 @@ def _render_review(transactions: list[NormalizedTransaction]) -> list[Normalized
         updated_transactions: list[NormalizedTransaction] = []
         for transaction in transactions:
             new_category = updates.get(transaction.id)
-            if new_category and new_category != transaction.category:
-                learn_category(transaction.description, new_category)
-                learned_updates[canonicalize_description(transaction.description)] = new_category
+            if not new_category or new_category == transaction.category:
+                continue
+            if is_never_learned(transaction.description):
+                # Marketplace: la correccion vale para esta compra y no se
+                # propaga al resto, que puede ser cualquier otra cosa.
+                learn_transaction_category(transaction.id, new_category)
+                transaction.category = new_category
+                transaction.needs_review = False
+                transaction.confidence = 0.99
+                continue
+            learn_category(transaction.description, new_category)
+            learned_updates[canonicalize_description(transaction.description)] = new_category
 
         for transaction in transactions:
             normalized_description = canonicalize_description(transaction.description)

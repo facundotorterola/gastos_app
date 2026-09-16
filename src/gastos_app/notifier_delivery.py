@@ -11,12 +11,21 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 from gastos_app.itau_api import DEFAULT_ENV_FILE, load_env_file
-from gastos_app.notifier import build_daily_digest, load_notification_transactions
+from gastos_app.notifier import (
+    build_notification_messages,
+    configure_stdout,
+    load_notification_transactions,
+)
 
 
 WHATSAPP_CHANNEL = "whatsapp"
 TELEGRAM_CHANNEL = "telegram"
 SUPPORTED_CHANNELS = (WHATSAPP_CHANNEL, TELEGRAM_CHANNEL)
+
+# Mensajes cuyo fallo deja un aviso en vez de cortar la corrida. El runner
+# reintenta cuando el exit code no es cero, y eso duplicaria el resumen diario
+# que ya salio bien.
+OPTIONAL_MESSAGE_KINDS = ("shared", "fortnight")
 
 
 @dataclass
@@ -74,6 +83,21 @@ def _parse_args() -> argparse.Namespace:
         help="Archivo .env a cargar antes de leer variables de entorno.",
     )
     parser.add_argument("--timeout", type=float, default=30.0, help="Timeout del envio en segundos.")
+    parser.add_argument(
+        "--only",
+        choices=("daily", "shared", "fortnight"),
+        help="Envia solo uno de los mensajes: diario, compartido o informe quincenal.",
+    )
+    parser.add_argument(
+        "--force-weekly",
+        action="store_true",
+        help="Arma el bloque semanal y el mensaje compartido aunque hoy no sea lunes.",
+    )
+    parser.add_argument(
+        "--force-fortnight",
+        action="store_true",
+        help="Arma el informe quincenal aunque hoy no sea 1 ni 16.",
+    )
     parser.add_argument(
         "--dry-run",
         action="store_true",
@@ -140,6 +164,79 @@ def build_telegram_request(message: str, config: TelegramConfig) -> Request:
     )
 
 
+# Telegram corta el pie de una foto en 1024 caracteres, asi que el informe largo
+# no puede ir de caption: va como mensaje aparte, justo despues de la imagen.
+TELEGRAM_CAPTION_LIMIT = 1024
+TELEGRAM_BOUNDARY = "----gastosappformboundary"
+
+
+def _multipart_body(
+    fields: dict[str, str],
+    *,
+    file_field: str,
+    filename: str,
+    content: bytes,
+    content_type: str,
+    boundary: str = TELEGRAM_BOUNDARY,
+) -> bytes:
+    """Cuerpo multipart armado a mano: subir un archivo es el unico lugar donde
+    urlencode no alcanza, y no vale la pena una dependencia para esto."""
+    parts: list[bytes] = []
+    for name, value in fields.items():
+        parts.append(
+            f"--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="{name}"\r\n\r\n'
+            f"{value}\r\n".encode("utf-8")
+        )
+    parts.append(
+        f"--{boundary}\r\n"
+        f'Content-Disposition: form-data; name="{file_field}"; filename="{filename}"\r\n'
+        f"Content-Type: {content_type}\r\n\r\n".encode("utf-8")
+    )
+    parts.append(content)
+    parts.append(f"\r\n--{boundary}--\r\n".encode("utf-8"))
+    return b"".join(parts)
+
+
+def build_telegram_photo_request(
+    image_path: Path,
+    caption: str,
+    config: TelegramConfig,
+) -> Request:
+    fields = {"chat_id": config.chat_id}
+    if caption:
+        fields["caption"] = caption[:TELEGRAM_CAPTION_LIMIT]
+    body = _multipart_body(
+        fields,
+        file_field="photo",
+        filename=image_path.name,
+        content=image_path.read_bytes(),
+        content_type="image/png",
+    )
+    return Request(
+        f"https://api.telegram.org/bot{config.bot_token}/sendPhoto",
+        data=body,
+        headers={"content-type": f"multipart/form-data; boundary={TELEGRAM_BOUNDARY}"},
+        method="POST",
+    )
+
+
+def send_telegram_photo(
+    image_path: Path,
+    caption: str,
+    config: TelegramConfig,
+    *,
+    opener: Callable[..., object] = urlopen,
+) -> DeliveryResult:
+    request = build_telegram_photo_request(image_path, caption, config)
+    with opener(request, timeout=config.timeout_seconds) as response:
+        return DeliveryResult(
+            channel=TELEGRAM_CHANNEL,
+            status_code=getattr(response, "status", 200),
+            response_body=_read_response_body(response),
+        )
+
+
 def _read_response_body(response: object) -> str:
     headers = getattr(response, "headers", None)
     charset_getter = getattr(headers, "get_content_charset", None)
@@ -196,18 +293,76 @@ def deliver_message(message: str, channels: list[str], *, timeout_seconds: float
     return results
 
 
+def _caption_for(kind: str, message: str) -> str:
+    """Primera linea del mensaje, para que la foto diga de que periodo es."""
+    first_line = message.strip().splitlines()[0] if message.strip() else ""
+    return first_line[:TELEGRAM_CAPTION_LIMIT]
+
+
+def deliver_notification_messages(
+    messages: list[tuple[str, str]],
+    channels: list[str],
+    *,
+    timeout_seconds: float,
+) -> tuple[list[DeliveryResult], list[str]]:
+    """Envia cada mensaje del dia y devuelve `(resultados, avisos)`.
+
+    Un fallo en el resumen diario corta la corrida, pero uno en el mensaje de gastos
+    compartidos solo deja un aviso: el runner reintenta la corrida entera cuando el
+    exit code no es cero, y eso duplicaria un diario que ya salio.
+    """
+    results: list[DeliveryResult] = []
+    warnings: list[str] = []
+    for item in messages:
+        kind, message = tuple(item)
+        image_path = getattr(item, "image_path", None)
+        try:
+            if image_path is not None and TELEGRAM_CHANNEL in channels:
+                # La imagen primero: en el chat queda arriba del detalle, que es
+                # como se lee. Si falla, el informe de texto sale igual.
+                try:
+                    results.append(
+                        send_telegram_photo(
+                            Path(image_path),
+                            _caption_for(kind, message),
+                            load_telegram_config(timeout_seconds=timeout_seconds),
+                        )
+                    )
+                except Exception as error:  # noqa: BLE001 - urlopen levanta de todo
+                    warnings.append(f"No pude enviar la imagen del informe: {error}")
+            results.extend(deliver_message(message, channels, timeout_seconds=timeout_seconds))
+        except Exception as error:  # noqa: BLE001 - urlopen levanta de todo
+            if kind not in OPTIONAL_MESSAGE_KINDS:
+                raise
+            warnings.append(f"No pude enviar el mensaje '{kind}': {error}")
+    return results, warnings
+
+
+def report_delivery(results: list[DeliveryResult], warnings: list[str]) -> None:
+    for result in results:
+        preview = result.response_body.strip().replace("\n", " ")
+        if len(preview) > 120:
+            preview = f"{preview[:117]}..."
+        print(f"{result.channel}: enviado ({result.status_code})")
+        if preview:
+            print(f"respuesta: {preview}")
+    for warning in warnings:
+        print(f"aviso: {warning}")
+
+
 def main() -> None:
+    configure_stdout()
     args = _parse_args()
     if args.env_file:
         load_env_file(Path(args.env_file), required=Path(args.env_file) != DEFAULT_ENV_FILE)
 
     if args.text_file:
         # utf-8-sig porque Set-Content de PowerShell escribe BOM.
-        message = args.text_file.read_text(encoding="utf-8-sig").rstrip("\n")
+        messages = [("text", args.text_file.read_text(encoding="utf-8-sig").rstrip("\n"))]
     elif args.text:
         # Un aviso de error no puede depender de leer los movimientos: justamente
         # se manda cuando el scraping no dejo data que leer.
-        message = args.text
+        messages = [("text", args.text)]
     else:
         today = _parse_iso_date(args.today) if args.today else None
         try:
@@ -215,19 +370,31 @@ def main() -> None:
                 args.source,
                 requested_date=args.date,
             )
-            message = build_daily_digest(
+            messages = build_notification_messages(
                 transactions,
                 today=today,
                 requested_date=args.date,
                 source_path=source_path,
                 source_label=source_label,
+                include_shared=args.only != "daily",
+                force_weekly=args.force_weekly,
+                force_fortnight=args.force_fortnight,
             )
         except ValueError as error:
             raise SystemExit(str(error)) from None
 
+        if args.only:
+            # Se filtra el mensaje entero y no `(kind, texto)`: rearmar la tupla
+            # perdia el adjunto y el informe quincenal salia sin su imagen.
+            messages = [item for item in messages if tuple(item)[0] == args.only]
+            if not messages:
+                raise SystemExit(f"No hay mensaje de tipo '{args.only}' para enviar hoy.")
+
     if args.print_message or args.dry_run:
-        print(message)
-        print("")
+        for kind, message in messages:
+            print(f"--- {kind} ---")
+            print(message)
+            print("")
 
     if args.dry_run:
         if not args.channel:
@@ -237,21 +404,17 @@ def main() -> None:
                 load_callmebot_config(timeout_seconds=args.timeout)
             elif channel == TELEGRAM_CHANNEL:
                 load_telegram_config(timeout_seconds=args.timeout)
-        print(f"Dry run OK para: {', '.join(args.channel)}")
+        print(f"Dry run OK para: {', '.join(args.channel)} ({len(messages)} mensaje(s))")
         return
 
     try:
-        results = deliver_message(message, args.channel, timeout_seconds=args.timeout)
+        results, warnings = deliver_notification_messages(
+            messages, args.channel, timeout_seconds=args.timeout
+        )
     except ValueError as error:
         raise SystemExit(str(error)) from None
 
-    for result in results:
-        preview = result.response_body.strip().replace("\n", " ")
-        if len(preview) > 120:
-            preview = f"{preview[:117]}..."
-        print(f"{result.channel}: enviado ({result.status_code})")
-        if preview:
-            print(f"respuesta: {preview}")
+    report_delivery(results, warnings)
 
 
 if __name__ == "__main__":

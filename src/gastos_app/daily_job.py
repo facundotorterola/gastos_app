@@ -6,12 +6,17 @@ import os
 from pathlib import Path
 
 from gastos_app.itau_api import DEFAULT_ENV_FILE, load_env_file
-from gastos_app.notifier import build_daily_digest, load_notification_transactions
+from gastos_app.notifier import (
+    build_notification_messages,
+    configure_stdout,
+    load_notification_transactions,
+)
 from gastos_app.notifier_delivery import (
     SUPPORTED_CHANNELS,
-    deliver_message,
+    deliver_notification_messages,
     load_callmebot_config,
     load_telegram_config,
+    report_delivery,
 )
 from gastos_app.scrapper import DEFAULT_OUTPUT_DIR, DEFAULT_URL, run_scrape
 
@@ -54,6 +59,21 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument("--date", help="Fecha objetivo en formato YYYY-MM-DD.")
     parser.add_argument("--today", help="Fecha actual en formato YYYY-MM-DD para pruebas o simulaciones.")
     parser.add_argument(
+        "--no-shared",
+        action="store_true",
+        help="No manda el mensaje de gastos compartidos de los lunes.",
+    )
+    parser.add_argument(
+        "--force-weekly",
+        action="store_true",
+        help="Arma el bloque semanal y el mensaje compartido aunque hoy no sea lunes.",
+    )
+    parser.add_argument(
+        "--force-fortnight",
+        action="store_true",
+        help="Arma el informe quincenal aunque hoy no sea 1 ni 16.",
+    )
+    parser.add_argument(
         "--dry-run",
         action="store_true",
         help="Ejecuta el scraping y valida el envio, pero no manda mensajes.",
@@ -82,6 +102,7 @@ def _validate_delivery_config(channels: list[str], *, timeout_seconds: float) ->
 
 
 def main() -> None:
+    configure_stdout()
     args = _parse_args()
     if args.env_file:
         load_env_file(Path(args.env_file), required=Path(args.env_file) != DEFAULT_ENV_FILE)
@@ -113,40 +134,41 @@ def main() -> None:
             saved_path,
             requested_date=args.date,
         )
-        message = build_daily_digest(
+        messages = build_notification_messages(
             transactions,
             today=today,
             requested_date=args.date,
             source_path=source_path,
             source_label=source_label,
+            include_shared=not args.no_shared,
+            force_weekly=args.force_weekly,
+            force_fortnight=args.force_fortnight,
         )
     except ValueError as error:
         raise SystemExit(str(error)) from None
 
     if args.print_message or args.dry_run:
-        print(message)
-        print("")
+        for kind, message in messages:
+            print(f"--- {kind} ---")
+            print(message)
+            print("")
 
     if args.dry_run:
         try:
             _validate_delivery_config(args.channel, timeout_seconds=args.timeout)
         except ValueError as error:
             raise SystemExit(str(error)) from None
-        print(f"Dry run OK para: {', '.join(args.channel)}")
+        print(f"Dry run OK para: {', '.join(args.channel)} ({len(messages)} mensaje(s))")
         return
 
     try:
-        results = deliver_message(message, args.channel, timeout_seconds=args.timeout)
+        results, warnings = deliver_notification_messages(
+            messages, args.channel, timeout_seconds=args.timeout
+        )
     except ValueError as error:
         raise SystemExit(str(error)) from None
 
-    for result in results:
-        preview = result.response_body.strip().replace("\n", " ")
-        if len(preview) > 120:
-            preview = f"{preview[:117]}..."
-        print(f"{result.channel}: enviado ({result.status_code})")
-        if preview:
-            print(f"respuesta: {preview}")
+    report_delivery(results, warnings)
 
 
 if __name__ == "__main__":
