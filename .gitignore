@@ -22,7 +22,10 @@ data/analysis/
 data/normalized/
 data/raw/
 data/reports/
-data/statements/*/
+# Los estados de cuenta son movimientos reales y el repo es publico. Se ignoran
+# tanto las subcarpetas por mes como los archivos sueltos: `data/statements/*/`
+# solo tapaba las primeras, y un .txt pegado en la raiz entraba en un `add -A`.
+data/statements/*
 !data/statements/README.md
 src/notifier/data/data*.json
 src/notifier/data/tarjeta-*.json
