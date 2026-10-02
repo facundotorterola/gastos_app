@@ -234,8 +234,22 @@ def fortnight_range(reference: date) -> tuple[date, date]:
 
 
 def previous_fortnight_range(start: date) -> tuple[date, date]:
-    """La quincena anterior a la que empieza en `start`, para comparar."""
-    return fortnight_range(start)
+    """La misma mitad del mes anterior a la quincena que empieza en `start`.
+
+    No se compara con la quincena inmediatamente anterior: el alquiler y las
+    cuentas grandes caen los primeros dias del mes, asi que 1-15 contra 16-fin
+    siempre da un salto enorme que no dice nada.
+    """
+    previous_month_end = date(start.year, start.month, 1) - timedelta(days=1)
+    if start.day >= FORTNIGHT_SPLIT_DAY:
+        return (
+            date(previous_month_end.year, previous_month_end.month, FORTNIGHT_SPLIT_DAY),
+            previous_month_end,
+        )
+    return (
+        date(previous_month_end.year, previous_month_end.month, 1),
+        date(previous_month_end.year, previous_month_end.month, FORTNIGHT_SPLIT_DAY - 1),
+    )
 
 
 def is_fortnight_report_day(reference: date) -> bool:
@@ -1079,7 +1093,8 @@ def build_fortnight_digest(
             delta = _share(total - previous_total, previous_total)
             arrow = "📈" if delta > 0 else "📉" if delta < 0 else "➡️"
             lines.append(
-                f"{arrow} {_format_percent(delta, decimals=0, signed=True)} vs la quincena anterior"
+                f"{arrow} {_format_percent(delta, decimals=0, signed=True)}"
+                f" vs {_format_fortnight_range(previous_start, previous_end)}"
                 f" ({_format_money(previous_total, currency, cents=False)})"
             )
 
@@ -1209,7 +1224,8 @@ def render_fortnight_report_image(
         delta = _share(total - previous_total, previous_total)
         direction = "más" if delta > 0 else "menos"
         delta_label = (
-            f"{_format_percent(abs(delta), decimals=0)} {direction} que la quincena anterior"
+            f"{_format_percent(abs(delta), decimals=0)} {direction}"
+            f" que el {_format_fortnight_range(previous_start, previous_end)}"
             f" ({_format_money(previous_total, currency, cents=False)})"
         )
 

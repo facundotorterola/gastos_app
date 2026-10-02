@@ -9,6 +9,7 @@ from gastos_app.notifier import (
     build_notification_messages,
     fortnight_range,
     is_fortnight_report_day,
+    previous_fortnight_range,
     render_fortnight_report_image,
 )
 from gastos_app.notifier_delivery import (
@@ -154,15 +155,25 @@ def test_card_payment_is_reported_apart_and_not_in_the_total():
     assert "Pago de tarjeta $20.000" in message
 
 
-def test_comparison_with_the_previous_fortnight():
-    previous = [_transaction("COMPRA FROG", -25000.0, "supermercado", 20)]
-    previous = [replace(item, date="2026-07-20") for item in previous]
+def test_comparison_with_the_same_half_of_the_previous_month():
+    previous = [
+        replace(_transaction("COMPRA FROG", -25000.0, "supermercado", 20), date="2026-07-10"),
+        # La segunda quincena de julio no entra: no es la misma mitad del mes.
+        replace(_transaction("COMPRA DISCO", -9000.0, "supermercado", 20), date="2026-07-20"),
+    ]
     message = build_fortnight_digest(
         FORTNIGHT,
         fortnight=(date(2026, 8, 1), date(2026, 8, 15)),
         previous_transactions=previous,
     )
-    assert "+98% vs la quincena anterior ($25.000)" in message
+    assert "+98% vs 1 al 15 de julio ($25.000)" in message
+
+
+def test_previous_fortnight_range_is_the_same_half_of_the_previous_month():
+    assert previous_fortnight_range(date(2026, 10, 1)) == (date(2026, 9, 1), date(2026, 9, 15))
+    assert previous_fortnight_range(date(2026, 9, 16)) == (date(2026, 8, 16), date(2026, 8, 31))
+    assert previous_fortnight_range(date(2026, 3, 16)) == (date(2026, 2, 16), date(2026, 2, 28))
+    assert previous_fortnight_range(date(2026, 1, 1)) == (date(2025, 12, 1), date(2025, 12, 15))
 
 
 def test_empty_fortnight_produces_no_message():
