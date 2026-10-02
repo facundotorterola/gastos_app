@@ -822,3 +822,34 @@ def test_load_json_transactions_prefers_exact_rule_over_generic_change_category(
 
     assert len(transactions) == 1
     assert transactions[0].category == "hogar"
+
+
+def test_load_notification_transactions_with_empty_new_month_snapshot_falls_back_to_previous_month(
+    tmp_path, monkeypatch
+):
+    def write_snapshot(name, transactions):
+        path = tmp_path / name
+        path.write_text(json.dumps({"transactions": transactions}), encoding="utf-8")
+        return path
+
+    write_snapshot("data-2026-08-31.json", [])
+    write_snapshot(
+        "data-2026-09-30.json",
+        [
+            {
+                "date": "2026-09-30",
+                "description": "Fin de septiembre",
+                "amount": -300.0,
+                "currency": "UYU",
+                "type": "expense",
+                "category": "otros",
+            }
+        ],
+    )
+    october = write_snapshot("data-2026-10-01.json", [])
+    monkeypatch.setattr("gastos_app.notifier.NOTIFIER_DATA_PATH", tmp_path / "data.json")
+
+    transactions, source_path, _ = load_notification_transactions(october)
+
+    assert [transaction.date for transaction in transactions] == ["2026-09-30"]
+    assert source_path == october

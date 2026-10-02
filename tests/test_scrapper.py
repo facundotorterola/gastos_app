@@ -674,3 +674,24 @@ def test_click_when_visible_no_reintenta_si_no_puede_cerrar_el_modal(capsys):
 
     assert clicked is False
     assert "Click fail" in capsys.readouterr().out
+
+
+def test_redact_payload_oculta_clave_y_documento_del_login():
+    from gastos_app.scrapper import _redact_payload
+
+    redacted = _redact_payload(
+        "segmento=panelPersona&tipo_documento=1&nro_documento=12345678&pass=secreto"
+        "&password=secreto&pwd_usuario=&id=login&bfp=eyJmaW5nZXJwcmludCI6"
+    )
+
+    assert "12345678" not in redacted
+    assert "secreto" not in redacted
+    assert "eyJmaW5nZXJwcmludCI6" not in redacted
+    assert "segmento=panelPersona" in redacted
+    assert "id=login" in redacted
+
+
+def test_redact_payload_deja_igual_los_payloads_json():
+    from gastos_app.scrapper import _redact_payload
+
+    assert _redact_payload('{"pass": 1}') == '{"pass": 1}'

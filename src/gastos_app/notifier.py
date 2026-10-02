@@ -701,12 +701,28 @@ def _select_notifier_data_path(requested_date: Optional[str] = None) -> Optional
     return None
 
 
+def _previous_month_transactions(source: Path) -> list[NormalizedTransaction]:
+    """Movimientos del ultimo snapshot del mes anterior al de `source`."""
+    source_date = _extract_snapshot_date(source)
+    if source_date is None:
+        return []
+    first_of_month = source_date.replace(day=1)
+    previous = [path for snapshot_date, path in _snapshot_paths() if snapshot_date < first_of_month]
+    if not previous:
+        return []
+    return _load_json_transactions(previous[-1])
+
+
 def load_notification_transactions(
     source: Optional[Path] = None,
     requested_date: Optional[str] = None,
 ) -> tuple[list[NormalizedTransaction], Path, str]:
     if source is not None:
-        return _load_json_transactions(source), source, str(source)
+        transactions = _load_json_transactions(source)
+        # El snapshot trae solo el mes en curso: el 1 (y los dias siguientes
+        # hasta que entra el primer movimiento) viene vacio y "ayer" quedo en el
+        # snapshot del mes pasado. Sin esto la corrida diaria muere sin mensaje.
+        return _previous_month_transactions(source) + transactions, source, str(source)
 
     preferred = _select_notifier_data_path(requested_date=requested_date)
     if preferred is not None and preferred.exists() and preferred.read_text(encoding="utf-8").strip():

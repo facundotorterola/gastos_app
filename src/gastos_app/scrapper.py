@@ -3,10 +3,11 @@ from __future__ import annotations
 import argparse
 from datetime import datetime
 import os
+import re
 from pathlib import Path
 from typing import Any
 from typing import Optional
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlsplit
 
 from playwright.sync_api import Request
 from playwright.sync_api import Response
@@ -226,12 +227,29 @@ def _block_trackers(route: Any) -> None:
     route.continue_()
 
 
+# Campos del form de login que no pueden quedar en daily.log: la clave y el
+# documento viajan en texto plano en el POST a /trx/doLogin.
+SENSITIVE_PAYLOAD_KEY = re.compile(r"pass|pwd|documento|usuario|username|empresa|bfp", re.IGNORECASE)
+
+
+def _redact_payload(post_data: str) -> str:
+    if "=" not in post_data or post_data.lstrip().startswith(("{", "[")):
+        return post_data
+    pairs = parse_qsl(post_data, keep_blank_values=True)
+    if not pairs:
+        return post_data
+    return "&".join(
+        f"{key}=***" if value and SENSITIVE_PAYLOAD_KEY.search(key) else f"{key}={value}"
+        for key, value in pairs
+    )
+
+
 def _log_request(request: Request) -> None:
     url = request.url.lower()
     if request.method == "POST" or any(hint in url for hint in LOGIN_URL_HINTS):
         print(f">>> {request.method} {request.url}")
         if request.post_data:
-            print(f"    payload: {request.post_data}")
+            print(f"    payload: {_redact_payload(request.post_data)}")
 
 
 def _log_response(response: Response) -> None:
