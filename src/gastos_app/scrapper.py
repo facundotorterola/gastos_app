@@ -23,6 +23,12 @@ from gastos_app.card_movements import (
 )
 from gastos_app.config import ROOT_DIR
 from gastos_app.itau_api import DEFAULT_ENV_FILE, load_env_file
+from gastos_app.itau_direct import (
+    XhrHeaderRecorder,
+    fetch_account_movements,
+    fetch_card_payload,
+    latest_card_endpoint,
+)
 from gastos_app.storage import write_json
 from gastos_app.token_prompt import telegram_token_prompt_from_env
 
@@ -469,6 +475,37 @@ def _wait_for_movements_action(page: Any) -> Optional[str]:
     return None
 
 
+def _card_json_result(payload: Any, endpoint: str) -> dict[str, Any]:
+    movements = parse_card_payload(payload)
+    print(f"Tarjeta: {len(movements)} movimientos leidos del JSON.")
+    return {
+        "source": "itau_tarjeta_movimientos_actuales",
+        "scraped_at": datetime.now().isoformat(timespec="seconds"),
+        "endpoint": endpoint,
+        # El payload crudo queda guardado para rehacer el parseo sin
+        # volver a entrar al banco.
+        "payload": payload,
+        "movements": movements,
+    }
+
+
+def _fetch_card_direct(
+    page: Any, output_dir: Path, headers: dict[str, str], *, timeout_ms: int
+) -> Optional[dict[str, Any]]:
+    endpoint = latest_card_endpoint(output_dir)
+    if endpoint is None:
+        print("Sin endpoint de tarjeta de una corrida anterior; recorro las pantallas.")
+        return None
+    payload = fetch_card_payload(
+        page, endpoint, headers, timeout_ms=timeout_ms, accept=extract_card_movements
+    )
+    if payload is None:
+        print("El pedido directo de la tarjeta no trajo movimientos; recorro las pantallas.")
+        return None
+    print(f"JSON de movimientos de tarjeta pedido directo a {endpoint}")
+    return _card_json_result(payload, endpoint)
+
+
 def scrape_credit_card(page: Any, *, wait_ms: int, settle_ms: int) -> Optional[dict[str, Any]]:
     """Navega hasta los movimientos de la tarjeta y devuelve el payload.
 
@@ -542,17 +579,7 @@ def scrape_credit_card(page: Any, *, wait_ms: int, settle_ms: int) -> Optional[d
             rows = _read_credit_card_rows(page, wait_ms=wait_ms)
 
         if captured["payload"] is not None:
-            movements = parse_card_payload(captured["payload"])
-            print(f"Tarjeta: {len(movements)} movimientos leidos del JSON.")
-            return {
-                "source": "itau_tarjeta_movimientos_actuales",
-                "scraped_at": datetime.now().isoformat(timespec="seconds"),
-                "endpoint": action,
-                # El payload crudo queda guardado para rehacer el parseo sin
-                # volver a entrar al banco.
-                "payload": captured["payload"],
-                "movements": movements,
-            }
+            return _card_json_result(captured["payload"], action)
 
         if rows:
             movements = parse_card_rows(rows)
@@ -726,7 +753,11 @@ def _pass_secure_login(
             return False
 
         for attempt in range(1, SECURE_LOGIN_TOKEN_ATTEMPTS + 1):
-            token = ask_token(attempt)
+            try:
+                token = ask_token(attempt)
+            except Exception as error:  # noqa: BLE001 - sin codigo no hay corrida, pero se cierra prolijo
+                print(f"No pude pedir el codigo por Telegram: {error}")
+                return False
             if token is None:
                 print("No llego el codigo por Telegram a tiempo.")
                 return False
@@ -765,6 +796,73 @@ def _pass_secure_login(
 
     print(f"Inicio seguro superado; estoy en {page.url}.")
     return True
+
+
+def _load_account_by_clicks(
+    page: Any,
+    captured: dict[str, Any],
+    *,
+    account_href: Optional[str],
+    wait_ms: int,
+    settle_ms: int,
+    mes_actual_attempts: int,
+) -> None:
+    """Camino de respaldo: recorre las pantallas hasta que la pagina pida el mes.
+
+    El JSON lo atrapa el listener de respuestas de `run_scrape` y queda en
+    `captured`.
+    """
+    _click_when_visible(
+        page,
+        "#cajasDeAhorro",
+        wait_ms=wait_ms,
+        success_message="Click realizado en #cajasDeAhorro.",
+        failure_message="No aparecio #cajasDeAhorro dentro del tiempo de espera.",
+    )
+
+    if account_href:
+        href_selector = f'a[href="{account_href}"]'
+        _click_when_visible(
+            page,
+            href_selector,
+            wait_ms=wait_ms,
+            success_message=f"Click realizado en {href_selector}.",
+            failure_message=f"No aparecio ningun link con href={account_href} dentro del tiempo de espera.",
+        )
+        try:
+            page.wait_for_load_state("networkidle", timeout=wait_ms)
+        except PlaywrightTimeoutError:
+            pass
+    else:
+        print("No se configuro --account-href o ITAU_ACCOUNT_HREF; omito el click del link final.")
+
+    poll_ms = 500
+    attempt_budget_ms = max(wait_ms // max(mes_actual_attempts, 1), poll_ms)
+    for attempt in range(1, mes_actual_attempts + 1):
+        if captured["payload"] is not None:
+            break
+
+        clicked = _click_when_visible(
+            page,
+            "a#linkMesActual",
+            wait_ms=wait_ms,
+            settle_ms=settle_ms,
+            success_message=(
+                "Click realizado en a#linkMesActual para forzar la carga del mes actual "
+                f"(intento {attempt}/{mes_actual_attempts})."
+            ),
+            failure_message="No aparecio a#linkMesActual dentro del tiempo de espera.",
+        )
+        if not clicked:
+            break
+
+        elapsed_ms = 0
+        while captured["payload"] is None and elapsed_ms < attempt_budget_ms:
+            page.wait_for_timeout(poll_ms)
+            elapsed_ms += poll_ms
+
+        if captured["payload"] is None and attempt < mes_actual_attempts:
+            print(f"Sin JSON tras el intento {attempt}; reintento el click.")
 
 
 def run_scrape(
@@ -818,6 +916,8 @@ def run_scrape(
         page.on("request", _log_request)
         page.on("response", _log_response)
         page.on("response", _capture_movimientos_response)
+        xhr_headers = XhrHeaderRecorder()
+        page.on("request", xhr_headers)
         # Se registra antes del goto para que cubra tambien el login: si el modal
         # llega a aparecer ahi, el click en #vprocesar tampoco se pierde.
         _register_promo_modal_handler(page)
@@ -853,57 +953,26 @@ def run_scrape(
             browser.close()
             return None
 
-        _click_when_visible(
-            page,
-            "#cajasDeAhorro",
-            wait_ms=wait_ms,
-            success_message="Click realizado en #cajasDeAhorro.",
-            failure_message="No aparecio #cajasDeAhorro dentro del tiempo de espera.",
-        )
-
+        direct_payload = None
         if account_href:
-            href_selector = f'a[href="{account_href}"]'
-            _click_when_visible(
-                page,
-                href_selector,
-                wait_ms=wait_ms,
-                success_message=f"Click realizado en {href_selector}.",
-                failure_message=f"No aparecio ningun link con href={account_href} dentro del tiempo de espera.",
+            headers = xhr_headers.wait(page)
+            direct_payload, direct_url = fetch_account_movements(
+                page, account_href, headers, timeout_ms=wait_ms, accept=_extract_movimientos_payload
             )
-            try:
-                page.wait_for_load_state("networkidle", timeout=wait_ms)
-            except PlaywrightTimeoutError:
-                pass
-        else:
-            print("No se configuro --account-href o ITAU_ACCOUNT_HREF; omito el click del link final.")
-
-        poll_ms = 500
-        attempt_budget_ms = max(wait_ms // max(mes_actual_attempts, 1), poll_ms)
-        for attempt in range(1, mes_actual_attempts + 1):
-            if captured["payload"] is not None:
-                break
-
-            clicked = _click_when_visible(
+            if direct_payload is not None:
+                captured["payload"] = direct_payload
+                captured["url"] = direct_url
+                print(f"JSON de movimientos del mes actual pedido directo a {direct_url}")
+        if direct_payload is None:
+            print("Sin pedido directo a la cuenta; recorro las pantallas.")
+            _load_account_by_clicks(
                 page,
-                "a#linkMesActual",
+                captured,
+                account_href=account_href,
                 wait_ms=wait_ms,
                 settle_ms=settle_ms,
-                success_message=(
-                    "Click realizado en a#linkMesActual para forzar la carga del mes actual "
-                    f"(intento {attempt}/{mes_actual_attempts})."
-                ),
-                failure_message="No aparecio a#linkMesActual dentro del tiempo de espera.",
+                mes_actual_attempts=mes_actual_attempts,
             )
-            if not clicked:
-                break
-
-            elapsed_ms = 0
-            while captured["payload"] is None and elapsed_ms < attempt_budget_ms:
-                page.wait_for_timeout(poll_ms)
-                elapsed_ms += poll_ms
-
-            if captured["payload"] is None and attempt < mes_actual_attempts:
-                print(f"Sin JSON tras el intento {attempt}; reintento el click.")
 
         if captured["payload"] is not None:
             saved_path = _save_payload(captured["payload"], output_dir)
@@ -914,11 +983,15 @@ def run_scrape(
             # tarjeta es casi un cuarto del gasto, pero el resumen diario tiene
             # que salir igual si el sitio no colabora.
             if scrape_card:
-                try:
-                    card_payload = scrape_credit_card(page, wait_ms=wait_ms, settle_ms=settle_ms)
-                except Exception as error:  # noqa: BLE001 - Playwright levanta de todo
-                    print(f"aviso: fallo el scraping de la tarjeta: {error}")
-                    card_payload = None
+                card_payload = _fetch_card_direct(
+                    page, output_dir, xhr_headers.wait(page, timeout_ms=0), timeout_ms=wait_ms
+                )
+                if card_payload is None:
+                    try:
+                        card_payload = scrape_credit_card(page, wait_ms=wait_ms, settle_ms=settle_ms)
+                    except Exception as error:  # noqa: BLE001 - Playwright levanta de todo
+                        print(f"aviso: fallo el scraping de la tarjeta: {error}")
+                        card_payload = None
                 if card_payload is not None:
                     print(f"Movimientos de tarjeta guardados en {_save_card_payload(card_payload, output_dir)}")
                 else:

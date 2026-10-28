@@ -21,7 +21,23 @@ TOKEN_PATTERN = re.compile(r"^\s*(\d{6})\s*$")
 DEFAULT_TOKEN_WAIT_SECONDS = 5 * 60
 LONG_POLL_SECONDS = 25
 
+# La conexion con Telegram se corta de vez en cuando (WinError 10054 a mitad del
+# handshake). Con el codigo ya en la mano no puede tumbar la corrida.
+RETRY_ATTEMPTS = 3
+RETRY_DELAY_SECONDS = 2.0
+
 TokenPrompt = Callable[[int], Optional[str]]
+
+
+def _with_retries(action: Callable[[], Any], *, what: str, sleep: Callable[[float], None] = time.sleep) -> Any:
+    for attempt in range(1, RETRY_ATTEMPTS + 1):
+        try:
+            return action()
+        except OSError as error:  # URLError, ConnectionResetError, timeouts
+            if attempt == RETRY_ATTEMPTS:
+                raise
+            print(f"aviso: Telegram {what} fallo ({error}); reintento.")
+            sleep(RETRY_DELAY_SECONDS)
 
 
 def _telegram_call(
@@ -31,6 +47,7 @@ def _telegram_call(
     *,
     timeout: float,
     opener: Callable[..., Any] = urlopen,
+    sleep: Callable[[float], None] = time.sleep,
 ) -> Any:
     request = Request(
         f"https://api.telegram.org/bot{config.bot_token}/{method}",
@@ -38,16 +55,27 @@ def _telegram_call(
         headers={"content-type": "application/x-www-form-urlencoded; charset=UTF-8"},
         method="POST",
     )
-    with opener(request, timeout=timeout) as response:
-        payload = json.loads(response.read().decode("utf-8"))
+
+    def _call() -> Any:
+        with opener(request, timeout=timeout) as response:
+            return json.loads(response.read().decode("utf-8"))
+
+    payload = _with_retries(_call, what=method, sleep=sleep)
     if not payload.get("ok"):
         raise RuntimeError(f"Telegram {method} fallo: {payload.get('description')}")
     return payload["result"]
 
 
-def latest_update_id(config: TelegramConfig, *, opener: Callable[..., Any] = urlopen) -> int:
+def latest_update_id(
+    config: TelegramConfig,
+    *,
+    opener: Callable[..., Any] = urlopen,
+    sleep: Callable[[float], None] = time.sleep,
+) -> int:
     """El ultimo update ya recibido, para no tomar un codigo viejo como respuesta."""
-    updates = _telegram_call(config, "getUpdates", {"offset": -1, "timeout": 0}, timeout=15, opener=opener)
+    updates = _telegram_call(
+        config, "getUpdates", {"offset": -1, "timeout": 0}, timeout=15, opener=opener, sleep=sleep
+    )
     return max((update["update_id"] for update in updates), default=0)
 
 
@@ -58,6 +86,7 @@ def wait_for_token(
     deadline: float,
     opener: Callable[..., Any] = urlopen,
     clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] = time.sleep,
 ) -> Optional[str]:
     """Espera un mensaje de 6 digitos en el chat configurado hasta `deadline`.
 
@@ -70,13 +99,20 @@ def wait_for_token(
         if remaining <= 0:
             return None
         poll = max(1, min(LONG_POLL_SECONDS, int(remaining)))
-        updates = _telegram_call(
-            config,
-            "getUpdates",
-            {"offset": offset, "timeout": poll, "allowed_updates": '["message"]'},
-            timeout=poll + 10,
-            opener=opener,
-        )
+        try:
+            updates = _telegram_call(
+                config,
+                "getUpdates",
+                {"offset": offset, "timeout": poll, "allowed_updates": '["message"]'},
+                timeout=poll + 10,
+                opener=opener,
+                sleep=sleep,
+            )
+        except OSError as error:
+            # Hasta el plazo se sigue esperando: el codigo puede estar en camino.
+            print(f"aviso: no pude leer Telegram ({error}); sigo esperando el codigo.")
+            sleep(RETRY_DELAY_SECONDS)
+            continue
         for update in updates:
             offset = max(offset, update["update_id"] + 1)
             message = update.get("message") or {}
@@ -84,8 +120,8 @@ def wait_for_token(
                 continue
             match = TOKEN_PATTERN.match(message.get("text") or "")
             if match:
-                # Se confirma el offset para que el codigo no vuelva en la proxima corrida.
-                _telegram_call(config, "getUpdates", {"offset": offset, "timeout": 0}, timeout=15, opener=opener)
+                # No hace falta confirmarlo: cada pedido arranca despues del
+                # ultimo update (`latest_update_id`), asi que no vuelve a contar.
                 return match.group(1)
 
 
@@ -96,9 +132,10 @@ def telegram_token_prompt(
     wait_seconds: int = DEFAULT_TOKEN_WAIT_SECONDS,
     opener: Callable[..., Any] = urlopen,
     clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] = time.sleep,
 ) -> TokenPrompt:
     def ask(attempt: int) -> Optional[str]:
-        after = latest_update_id(config, opener=opener)
+        after = latest_update_id(config, opener=opener, sleep=sleep)
         minutes = max(wait_seconds // 60, 1)
         if attempt > 1:
             text = "❌ Ese código no anduvo. Revisalo y mandámelo de nuevo."
@@ -112,9 +149,11 @@ def telegram_token_prompt(
                 "🔐 Itaú pide el iToken para entrar.\n"
                 f"Abrí la app de Itaú y respondeme acá con los 6 dígitos (tenés {minutes} min)."
             )
-        send_telegram_message(text, config, opener=opener)
+        _with_retries(lambda: send_telegram_message(text, config, opener=opener), what="sendMessage", sleep=sleep)
         print(f"Pedi el codigo ({token_type}) por Telegram (intento {attempt}); espero hasta {minutes} minutos.")
-        return wait_for_token(config, after_update_id=after, deadline=clock() + wait_seconds, opener=opener, clock=clock)
+        return wait_for_token(
+            config, after_update_id=after, deadline=clock() + wait_seconds, opener=opener, clock=clock, sleep=sleep
+        )
 
     return ask
 

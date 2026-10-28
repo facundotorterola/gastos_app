@@ -56,9 +56,8 @@ def test_wait_for_token_toma_el_codigo_del_chat_del_dueno():
     token = wait_for_token(CONFIG, after_update_id=10, deadline=100, opener=telegram, clock=lambda: 0)
 
     assert token == "654321"
-    # Arranca despues del ultimo update conocido y confirma el offset al terminar.
+    # Arranca despues del ultimo update conocido.
     assert telegram.calls[0][1]["offset"] == "11"
-    assert telegram.calls[-1][1]["offset"] == "14"
 
 
 def test_wait_for_token_devuelve_none_al_vencer_el_plazo():
@@ -82,3 +81,35 @@ def test_telegram_token_prompt_pide_otro_en_el_reintento():
 
     ask(2)
     assert "no anduvo" in telegram.sent[0]
+
+
+class _FlakyTelegram(_FakeTelegram):
+    """Corta la conexion las primeras `failures` veces, como el WinError 10054."""
+
+    def __init__(self, batches, failures):
+        super().__init__(batches)
+        self._failures = failures
+
+    def __call__(self, request, timeout):
+        if self._failures > 0:
+            self._failures -= 1
+            raise ConnectionResetError(10054, "Se ha forzado la interrupcion de una conexion")
+        return super().__call__(request, timeout)
+
+
+def test_un_corte_de_conexion_no_pierde_el_codigo():
+    telegram = _FlakyTelegram([[_message(11, "777888")]], failures=2)
+    ask = telegram_token_prompt(CONFIG, wait_seconds=60, opener=telegram, clock=lambda: 0, sleep=lambda s: None)
+
+    assert ask(1) == "777888"
+
+
+def test_wait_for_token_sigue_esperando_si_telegram_no_responde():
+    times = iter([0, 1, 2, 200])
+    telegram = _FlakyTelegram([[_message(11, "123123")]], failures=3)
+
+    token = wait_for_token(
+        CONFIG, after_update_id=10, deadline=100, opener=telegram, clock=lambda: next(times), sleep=lambda s: None
+    )
+
+    assert token == "123123"
