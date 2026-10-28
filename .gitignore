@@ -33,3 +33,6 @@ src/notifier/data/tarjeta-*.json
 # Marcadores de la tarea programada diaria (ver run_daily.ps1)
 .last_success
 .last_failure_notice
+
+# Perfil de Chrome del scraper: guarda las cookies del dispositivo de Itau
+.browser-profile/

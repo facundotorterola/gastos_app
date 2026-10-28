@@ -27,6 +27,15 @@ from gastos_app.storage import write_json
 DEFAULT_URL = "https://www.itau.com.uy/inst/"
 LOGIN_URL_HINTS = ("login", "auth", "token", "session", "procesar", "documento")
 DEFAULT_OUTPUT_DIR = ROOT_DIR / "src" / "notifier" / "data"
+
+# Perfil de Chrome que sobrevive entre corridas. Desde el 16/10/2026 Itau pide
+# iToken o SMS ("inicio seguro") a los dispositivos que no reconoce, y un
+# navegador nuevo por corrida es un dispositivo nuevo cada dia. Con el perfil
+# guardado el token se ingresa una vez y las cookies del dispositivo quedan.
+BROWSER_PROFILE_DIR = ROOT_DIR / ".browser-profile"
+
+SECURE_LOGIN_PATH = "/trx/inicio-seguro"
+DEFAULT_SECURE_LOGIN_WAIT_MS = 5 * 60 * 1000
 # El link del mes actual aparece visible antes de que el JS que dispara el XHR
 # quede bindeado; sin esta espera el click no produce ninguna request.
 DEFAULT_SETTLE_MS = 2500
@@ -229,7 +238,9 @@ def _block_trackers(route: Any) -> None:
 
 # Campos del form de login que no pueden quedar en daily.log: la clave y el
 # documento viajan en texto plano en el POST a /trx/doLogin.
-SENSITIVE_PAYLOAD_KEY = re.compile(r"pass|pwd|documento|usuario|username|empresa|bfp", re.IGNORECASE)
+SENSITIVE_PAYLOAD_KEY = re.compile(
+    r"pass|pwd|documento|usuario|username|empresa|bfp|token", re.IGNORECASE
+)
 
 
 def _redact_payload(post_data: str) -> str:
@@ -642,6 +653,39 @@ def _login(
     return False
 
 
+def _pass_secure_login(page: Any, *, headless: bool, wait_ms: int) -> bool:
+    """Deja pasar la pantalla de iToken/SMS que Itau muestra tras el login.
+
+    El codigo no se automatiza: es el segundo factor del banco. Con el navegador
+    visible se espera a que lo ingreses a mano; con el perfil persistente eso
+    deberia pasar una sola vez por dispositivo.
+    """
+    if SECURE_LOGIN_PATH not in page.url:
+        return True
+
+    if headless:
+        print(
+            "Itau pide iToken/SMS (inicio seguro) y el navegador es headless: no hay donde "
+            "ingresarlo. Corre una vez con --no-headless e ingresa el codigo a mano."
+        )
+        return False
+
+    print(
+        "Itau pide iToken/SMS (inicio seguro): ingresa el codigo en la ventana del navegador "
+        f"y, si aparece, marca recordar este dispositivo. Espero {wait_ms // 60000} minutos."
+    )
+    try:
+        page.wait_for_url(
+            lambda current: SECURE_LOGIN_PATH not in current, wait_until="commit", timeout=wait_ms
+        )
+    except PlaywrightTimeoutError:
+        print("Nadie ingreso el codigo del inicio seguro a tiempo.")
+        return False
+
+    print(f"Inicio seguro superado; estoy en {page.url}.")
+    return True
+
+
 def run_scrape(
     *,
     documento: str,
@@ -655,6 +699,8 @@ def run_scrape(
     mes_actual_attempts: int = DEFAULT_MES_ACTUAL_ATTEMPTS,
     login_attempts: int = DEFAULT_LOGIN_ATTEMPTS,
     scrape_card: bool = True,
+    profile_dir: Path = BROWSER_PROFILE_DIR,
+    secure_login_wait_ms: int = DEFAULT_SECURE_LOGIN_WAIT_MS,
 ) -> Optional[Path]:
     captured: dict[str, Any] = {"payload": None, "url": None}
 
@@ -673,8 +719,10 @@ def run_scrape(
         print(f"JSON de movimientos del mes actual detectado en {response.url}")
 
     with sync_playwright() as playwright:
-        browser = playwright.chromium.launch(headless=headless)
-        page = browser.new_page()
+        # Un contexto persistente y no `launch` + `new_page`: ver BROWSER_PROFILE_DIR.
+        profile_dir.mkdir(parents=True, exist_ok=True)
+        browser = playwright.chromium.launch_persistent_context(str(profile_dir), headless=headless)
+        page = browser.pages[0] if browser.pages else browser.new_page()
         page.route("**/*", _block_trackers)
         page.on("request", _log_request)
         page.on("response", _log_response)
@@ -698,6 +746,10 @@ def run_scrape(
             # Sin login no tiene sentido esperar los selectores de adentro: son
             # minutos de timeouts para terminar igual sin data.
             print(f"No pude loguearme en {url} despues de {max(login_attempts, 1)} intentos.")
+            browser.close()
+            return None
+
+        if not _pass_secure_login(page, headless=headless, wait_ms=secure_login_wait_ms):
             browser.close()
             return None
 

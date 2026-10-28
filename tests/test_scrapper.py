@@ -695,3 +695,57 @@ def test_redact_payload_deja_igual_los_payloads_json():
     from gastos_app.scrapper import _redact_payload
 
     assert _redact_payload('{"pass": 1}') == '{"pass": 1}'
+
+
+class _FakeSecureLoginPage:
+    def __init__(self, url, url_after_wait=None):
+        self.url = url
+        self._url_after_wait = url_after_wait
+
+    def wait_for_url(self, predicate, wait_until, timeout):
+        from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
+
+        if self._url_after_wait is None or not predicate(self._url_after_wait):
+            raise PlaywrightTimeoutError("timeout")
+        self.url = self._url_after_wait
+
+
+def test_pass_secure_login_no_hace_nada_si_itau_no_pide_token():
+    from gastos_app.scrapper import _pass_secure_login
+
+    page = _FakeSecureLoginPage("https://www.itaulink.com.uy/trx/")
+    assert _pass_secure_login(page, headless=True, wait_ms=1000) is True
+
+
+def test_pass_secure_login_espera_el_token_ingresado_a_mano():
+    from gastos_app.scrapper import _pass_secure_login
+
+    page = _FakeSecureLoginPage(
+        "https://www.itaulink.com.uy/trx/inicio-seguro", "https://www.itaulink.com.uy/trx/"
+    )
+    assert _pass_secure_login(page, headless=False, wait_ms=1000) is True
+    assert page.url == "https://www.itaulink.com.uy/trx/"
+
+
+def test_pass_secure_login_falla_si_nadie_ingresa_el_token():
+    from gastos_app.scrapper import _pass_secure_login
+
+    page = _FakeSecureLoginPage("https://www.itaulink.com.uy/trx/inicio-seguro")
+    assert _pass_secure_login(page, headless=False, wait_ms=1000) is False
+
+
+def test_pass_secure_login_headless_no_espera():
+    from gastos_app.scrapper import _pass_secure_login
+
+    page = _FakeSecureLoginPage(
+        "https://www.itaulink.com.uy/trx/inicio-seguro", "https://www.itaulink.com.uy/trx/"
+    )
+    assert _pass_secure_login(page, headless=True, wait_ms=1000) is False
+
+
+def test_redact_payload_oculta_el_token_del_inicio_seguro():
+    from gastos_app.scrapper import _redact_payload
+
+    redacted = _redact_payload("token=740305&tipoToken=ITOKEN&operationID=abc")
+    assert "740305" not in redacted
+    assert "operationID=abc" in redacted
