@@ -749,3 +749,107 @@ def test_redact_payload_oculta_el_token_del_inicio_seguro():
     redacted = _redact_payload("token=740305&tipoToken=ITOKEN&operationID=abc")
     assert "740305" not in redacted
     assert "operationID=abc" in redacted
+
+
+class _FakeTokenLocator:
+    def __init__(self, page, selector):
+        self._page = page
+        self._selector = selector
+
+    def wait_for(self, state, timeout):
+        pass
+
+    def fill(self, value):
+        self._page.filled.append(value)
+
+    def press(self, key):
+        self._page.pressed_enter = True
+
+    def click(self, timeout=None):
+        if self._selector == "button.generar-token":
+            self._page.sms_requested = True
+        elif self._selector == "#continuar":
+            self._page.submit()
+
+    def count(self):
+        if self._selector == "#continuar":
+            return 1 if self._page.has_continue_button else 0
+        return 1
+
+    @property
+    def first(self):
+        return self
+
+
+class _FakeTokenPage:
+    """Pagina de inicio seguro que acepta solo `valid_token`."""
+
+    def __init__(self, valid_token):
+        self.url = "https://www.itaulink.com.uy/trx/inicio-seguro"
+        self.valid_token = valid_token
+        self.filled: list[str] = []
+        self.selected = None
+        self.sms_requested = False
+        self.pressed_enter = False
+        self.has_continue_button = True
+
+    def select_option(self, selector, value, timeout):
+        self.selected = value
+
+    def locator(self, selector):
+        return _FakeTokenLocator(self, selector)
+
+    def submit(self):
+        if self.filled[-1] == self.valid_token:
+            self.url = "https://www.itaulink.com.uy/trx/home"
+
+    def wait_for_url(self, predicate, wait_until, timeout):
+        from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
+
+        if not predicate(self.url):
+            raise PlaywrightTimeoutError("timeout")
+
+
+def test_pass_secure_login_pide_el_sms_y_usa_el_codigo_de_telegram():
+    from gastos_app.scrapper import _pass_secure_login
+
+    page = _FakeTokenPage("123456")
+
+    assert _pass_secure_login(page, headless=True, wait_ms=1000, ask_token=lambda attempt: "123456") is True
+    assert page.selected == "sms"
+    assert page.sms_requested is True
+    assert page.url.endswith("/trx/home")
+
+
+def test_pass_secure_login_elige_itoken_y_usa_el_codigo_de_telegram():
+    from gastos_app.scrapper import _pass_secure_login
+
+    page = _FakeTokenPage("123456")
+    asked = []
+
+    def ask(attempt):
+        asked.append(attempt)
+        return "999999" if attempt == 1 else "123456"
+
+    assert _pass_secure_login(page, headless=True, wait_ms=1000, ask_token=ask, token_type="itoken") is True
+    assert page.selected == "itoken"
+    assert page.sms_requested is False
+    assert asked == [1, 2]
+    assert page.url.endswith("/trx/home")
+
+
+def test_pass_secure_login_falla_si_no_llega_el_codigo_por_telegram():
+    from gastos_app.scrapper import _pass_secure_login
+
+    page = _FakeTokenPage("123456")
+    assert _pass_secure_login(page, headless=True, wait_ms=1000, ask_token=lambda attempt: None) is False
+
+
+def test_pass_secure_login_sin_boton_continuar_prueba_con_enter():
+    from gastos_app.scrapper import _pass_secure_login
+
+    page = _FakeTokenPage("123456")
+    page.has_continue_button = False
+
+    assert _pass_secure_login(page, headless=True, wait_ms=1000, ask_token=lambda attempt: "123456") is False
+    assert page.pressed_enter is True

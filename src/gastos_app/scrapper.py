@@ -6,6 +6,7 @@ import os
 import re
 from pathlib import Path
 from typing import Any
+from typing import Callable
 from typing import Optional
 from urllib.parse import parse_qsl, urlsplit
 
@@ -23,6 +24,7 @@ from gastos_app.card_movements import (
 from gastos_app.config import ROOT_DIR
 from gastos_app.itau_api import DEFAULT_ENV_FILE, load_env_file
 from gastos_app.storage import write_json
+from gastos_app.token_prompt import telegram_token_prompt_from_env
 
 
 DEFAULT_URL = "https://www.itau.com.uy/inst/"
@@ -659,26 +661,99 @@ def _login(
     return False
 
 
-def _pass_secure_login(page: Any, *, headless: bool, wait_ms: int) -> bool:
-    """Deja pasar la pantalla de iToken/SMS que Itau muestra tras el login.
+TOKEN_SELECT_SELECTOR = "#select-token"
+TOKEN_INPUT_SELECTOR = "#load-token"
+# Opciones del <select> de Itau (ver pedido_token.js). Por defecto SMS: el
+# iToken cambia cada pocos segundos y vence antes de llegar por Telegram; el
+# codigo por SMS dura varios minutos. ITAU_TOKEN_TYPE=itoken vuelve al otro.
+TOKEN_TYPE_SMS = "sms"
+TOKEN_TYPE_ITOKEN = "itoken"
+TOKEN_TYPE_ENV_VAR = "ITAU_TOKEN_TYPE"
+SEND_SMS_BUTTON_SELECTOR = "button.generar-token"
+SECURE_LOGIN_TOKEN_ATTEMPTS = 3
+SECURE_LOGIN_SUBMIT_WAIT_MS = 20000
 
-    El codigo no se automatiza: es el segundo factor del banco. Con el navegador
-    visible se espera a que lo ingreses a mano; con el perfil persistente eso
-    deberia pasar una sola vez por dispositivo.
+
+CONTINUE_SELECTOR = "#continuar"
+
+
+def _submit_secure_login_token(page: Any, token: str) -> None:
+    token_input = page.locator(TOKEN_INPUT_SELECTOR)
+    token_input.fill(token)
+    # El "Continuar" no es un <button> ni esta dentro de #section-token, y Enter
+    # en el input no envia el form: se clickea por id.
+    continue_button = page.locator(CONTINUE_SELECTOR)
+    if continue_button.count() == 0:
+        print(f"No encontre {CONTINUE_SELECTOR} en el inicio seguro; pruebo con Enter.")
+        token_input.press("Enter")
+        return
+    try:
+        continue_button.first.click(timeout=5000)
+    except PlaywrightTimeoutError:
+        # Si Playwright no lo ve clickeable (oculto o tapado), el click por JS
+        # dispara el mismo handler.
+        print(f"{CONTINUE_SELECTOR} no quedo clickeable; lo disparo por JS.")
+        continue_button.first.evaluate("element => element.click()")
+
+
+def _pass_secure_login(
+    page: Any,
+    *,
+    headless: bool,
+    wait_ms: int,
+    ask_token: Optional[Callable[[int], Optional[str]]] = None,
+    token_type: str = TOKEN_TYPE_SMS,
+) -> bool:
+    """Pasa la pantalla de iToken/SMS que Itau muestra tras el login.
+
+    El codigo no se automatiza: es el segundo factor del banco. Con `ask_token`
+    se elige SMS (o iToken), se le pide a Itau que lo mande y se te pide el codigo
+    por Telegram; sin eso, con el navegador visible, se espera a que lo ingreses
+    a mano en la ventana.
     """
     if SECURE_LOGIN_PATH not in page.url:
         return True
 
+    if ask_token is not None:
+        try:
+            page.select_option(TOKEN_SELECT_SELECTOR, value=token_type, timeout=wait_ms)
+            if token_type == TOKEN_TYPE_SMS:
+                page.locator(SEND_SMS_BUTTON_SELECTOR).click(timeout=wait_ms)
+                print("Le pedi a Itau que mande el codigo por SMS.")
+            page.locator(TOKEN_INPUT_SELECTOR).wait_for(state="visible", timeout=wait_ms)
+        except PlaywrightTimeoutError:
+            print(f"No pude preparar el inicio seguro por {token_type} (no aparecio el selector o el campo).")
+            return False
+
+        for attempt in range(1, SECURE_LOGIN_TOKEN_ATTEMPTS + 1):
+            token = ask_token(attempt)
+            if token is None:
+                print("No llego el codigo por Telegram a tiempo.")
+                return False
+            _submit_secure_login_token(page, token)
+            try:
+                page.wait_for_url(
+                    lambda current: SECURE_LOGIN_PATH not in current,
+                    wait_until="commit",
+                    timeout=SECURE_LOGIN_SUBMIT_WAIT_MS,
+                )
+            except PlaywrightTimeoutError:
+                print(f"Itau no acepto el codigo (intento {attempt}/{SECURE_LOGIN_TOKEN_ATTEMPTS}).")
+                continue
+            print(f"Inicio seguro superado con el codigo de Telegram; estoy en {page.url}.")
+            return True
+        return False
+
     if headless:
         print(
             "Itau pide iToken/SMS (inicio seguro) y el navegador es headless: no hay donde "
-            "ingresarlo. Corre una vez con --no-headless e ingresa el codigo a mano."
+            "ingresarlo. Configura Telegram o corre con --no-headless e ingresalo a mano."
         )
         return False
 
     print(
-        "Itau pide iToken/SMS (inicio seguro): ingresa el codigo en la ventana del navegador "
-        f"y, si aparece, marca recordar este dispositivo. Espero {wait_ms // 60000} minutos."
+        "Itau pide iToken/SMS (inicio seguro): ingresa el codigo en la ventana del navegador. "
+        f"Espero {wait_ms // 60000} minutos."
     )
     try:
         page.wait_for_url(
@@ -707,6 +782,7 @@ def run_scrape(
     scrape_card: bool = True,
     profile_dir: Path = BROWSER_PROFILE_DIR,
     browser_channel: Optional[str] = DEFAULT_BROWSER_CHANNEL,
+    ask_token: Optional[Callable[[int], Optional[str]]] = None,
     secure_login_wait_ms: int = DEFAULT_SECURE_LOGIN_WAIT_MS,
 ) -> Optional[Path]:
     captured: dict[str, Any] = {"payload": None, "url": None}
@@ -764,7 +840,16 @@ def run_scrape(
             browser.close()
             return None
 
-        if not _pass_secure_login(page, headless=headless, wait_ms=secure_login_wait_ms):
+        token_type = os.environ.get(TOKEN_TYPE_ENV_VAR, "").strip().lower() or TOKEN_TYPE_SMS
+        if ask_token is None:
+            ask_token = telegram_token_prompt_from_env(token_type)
+        if not _pass_secure_login(
+            page,
+            headless=headless,
+            wait_ms=secure_login_wait_ms,
+            ask_token=ask_token,
+            token_type=token_type,
+        ):
             browser.close()
             return None
 
