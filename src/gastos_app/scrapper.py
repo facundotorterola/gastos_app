@@ -9,6 +9,7 @@ from typing import Any
 from typing import Optional
 from urllib.parse import parse_qsl, urlsplit
 
+from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import Request
 from playwright.sync_api import Response
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
@@ -32,7 +33,12 @@ DEFAULT_OUTPUT_DIR = ROOT_DIR / "src" / "notifier" / "data"
 # iToken o SMS ("inicio seguro") a los dispositivos que no reconoce, y un
 # navegador nuevo por corrida es un dispositivo nuevo cada dia. Con el perfil
 # guardado el token se ingresa una vez y las cookies del dispositivo quedan.
-BROWSER_PROFILE_DIR = ROOT_DIR / ".browser-profile"
+BROWSER_PROFILE_DIR = ROOT_DIR / ".browser-profile" / "chrome"
+
+# Google Chrome instalado en vez del Chromium que trae Playwright: en el Chrome
+# de todos los dias Itau no pide el token, y el Chromium con perfil persistente
+# lo siguio pidiendo. Si Chrome no esta instalado se cae al Chromium.
+DEFAULT_BROWSER_CHANNEL = "chrome"
 
 SECURE_LOGIN_PATH = "/trx/inicio-seguro"
 DEFAULT_SECURE_LOGIN_WAIT_MS = 5 * 60 * 1000
@@ -700,6 +706,7 @@ def run_scrape(
     login_attempts: int = DEFAULT_LOGIN_ATTEMPTS,
     scrape_card: bool = True,
     profile_dir: Path = BROWSER_PROFILE_DIR,
+    browser_channel: Optional[str] = DEFAULT_BROWSER_CHANNEL,
     secure_login_wait_ms: int = DEFAULT_SECURE_LOGIN_WAIT_MS,
 ) -> Optional[Path]:
     captured: dict[str, Any] = {"payload": None, "url": None}
@@ -721,7 +728,15 @@ def run_scrape(
     with sync_playwright() as playwright:
         # Un contexto persistente y no `launch` + `new_page`: ver BROWSER_PROFILE_DIR.
         profile_dir.mkdir(parents=True, exist_ok=True)
-        browser = playwright.chromium.launch_persistent_context(str(profile_dir), headless=headless)
+        try:
+            browser = playwright.chromium.launch_persistent_context(
+                str(profile_dir), headless=headless, channel=browser_channel
+            )
+        except PlaywrightError as error:
+            if browser_channel is None:
+                raise
+            print(f"aviso: no pude abrir el navegador {browser_channel!r} ({error}); uso Chromium.")
+            browser = playwright.chromium.launch_persistent_context(str(profile_dir), headless=headless)
         page = browser.pages[0] if browser.pages else browser.new_page()
         page.route("**/*", _block_trackers)
         page.on("request", _log_request)
